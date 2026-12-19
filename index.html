@@ -214,12 +214,17 @@
         <input id="liveTitle" type="text" placeholder="비워 두어도 됩니다" autocomplete="off"></label>
       <div class="opt">
         <svg class="i"><use href="#i-voice"/></svg>
+        <div class="t"><b>깊은 통역</b><span>문장을 끝까지 듣고 앞뒤 맥락에 맞게 의역합니다. 문장이 끝난 뒤 1~2초 늦게 들립니다. 끄면 빠른 통역(듣는 즉시, 직역에 가까움)</span></div>
+        <label class="sw"><input id="deepMode" type="checkbox" checked aria-label="깊은 통역"><i></i></label>
+      </div>
+      <div class="opt">
+        <svg class="i"><use href="#i-voice"/></svg>
         <div class="t"><b>통역 소리 크기</b></div>
         <input id="liveVol" type="range" min="0.4" max="3" step="0.1" value="1" aria-label="통역 소리 크기">
       </div>
       <div class="opt">
         <svg class="i"><use href="#i-voice"/></svg>
-        <div class="t"><b>말하는 사람 목소리 따라 하기</b><span>끄면 한결같은 목소리 하나로 통역합니다. 켜면 인물마다 목소리가 달라지지만 오래 들으면 어색해질 수 있습니다</span></div>
+        <div class="t"><b>말하는 사람 목소리 따라 하기</b><span>빠른 통역에서만 씁니다. 켜면 인물마다 목소리가 달라지지만 오래 들으면 어색해질 수 있습니다</span></div>
         <label class="sw"><input id="mimic" type="checkbox" aria-label="말하는 사람 목소리 따라 하기"><i></i></label>
       </div>
       <div class="opt">

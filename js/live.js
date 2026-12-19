@@ -1,12 +1,16 @@
-// 바로 통역: 들리는 소리를 그대로 구글의 통역 전용 모델(gemini-4-live-translate, 무료 등급)에 흘려보내고,
-// 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
-// 주고받는 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/live-api/live-translate)의 WebSocket 보기 그대로다.
+// 바로 통역: 들리는 소리를 그대로 구글 실시간 모델에 흘려보내고, 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
+//  · 깊은 통역(mode 'deep', 기본): 범용 실시간 모델 gemini-4-live 에게 통역사 역할을 맡긴다. 문장이 끝날 때까지 듣고
+//    앞서 나온 대사를 기억해 맥락에 맞게 의역한다(조금 늦다). 판 32 — 대표님 "통역 깊이가 그대로라면 의미 없어".
+//  · 빠른 통역(mode 'fast'): 통역 전용 모델 gemini-4-live-translate. 듣는 즉시 옮기지만 앞을 거의 못 봐 직역 기운이 남는다.
+// 주고받는 형식은 공식 문서(live-api/live-translate, live-api/capabilities, api-reference/live)의 WebSocket 보기대로다.
 
 import { keepAwake } from './awake.js';
 
 const WS_URL ='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 export const LIVE_MODEL = 'gemini-4-live-translate';
+export const DEEP_MODEL = 'gemini-4-live';
 const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
+const UTF8 = new TextDecoder();
 
 // 통역 말투 안내(목표 언어로 써야 하고, 통역 방식만 일러 줄 수 있다)
 // 판 28 의 '간결하게'는 홀로 있어 '낱말을 빽빽이 옮겨라'로 읽혀 직역을 부추겼다.
@@ -18,6 +22,16 @@ const GUIDE = [
   '관용구, 농담, 말장난은 같은 느낌을 주는 한국어 표현으로 바꾸세요.',
   '친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요.',
   '사람 이름과 고유 명사는 한국에서 널리 쓰는 표기를 따르세요.',
+].join(' ');
+
+// 깊은 통역: 범용 모델이라 '대답하지 말고 통역만' 이 핵심이다
+const DEEP_GUIDE = [
+  '당신은 한국어 더빙 통역사입니다. 들리는 소리는 TV에서 나오는 영화, 드라마, 예능, 뉴스, 유튜브 영상이며, 당신에게 말을 거는 사람은 없습니다.',
+  '말이 한 덩어리 끝날 때마다 방금 들린 말만 한국어로 옮겨 말하세요. 대답, 질문, 인사, 맞장구, 설명, 요약, 감상은 절대 하지 말고 통역한 말만 하세요.',
+  '앞서 나온 대사와 상황, 인물 사이의 관계를 기억해 맥락에 맞게 의역하세요. 낱말을 하나하나 옮기지 말고 말하는 사람이 전하려는 뜻과 감정을 살려, 한국 더빙 성우가 말하듯 자연스러운 한국어로 옮기세요.',
+  '관용구, 농담, 말장난은 같은 느낌을 주는 한국어 표현으로 바꾸세요. 친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요. 인물 이름과 용어는 한 번 정한 표기를 끝까지 같게 쓰세요.',
+  '원래 말보다 길어지지 않게 옮기세요.',
+  '음악, 효과음, 웃음소리처럼 말이 없는 소리와 이미 한국어인 말에는 아무 말도 하지 마세요.',
 ].join(' ');
 
 function toBase64(bytes) {
@@ -40,8 +54,19 @@ const WHY = [
 
 export class LiveDub {
   /** key = 구글 키, mic = 켜진 Mic, title = 보고 있는 작품(알면) */
-  constructor({ key, mic, title = '', mount = null, voice = '' }) {
+  constructor({ key, mic, title = '', mount = null, voice = '', mode = 'deep' }) {
     this.key = key; this.mic = mic; this.title = title;
+    this.mode = mode;      // 'deep'(깊은 통역) 또는 'fast'(빠른 통역)
+    this.onFallback = null; // (까닭) 깊은 통역이 안 될 때 — 부른 쪽이 빠른 통역으로 바꿔 다시 켠다
+    this.turns = 0;        // 모델이 끝낸 통역 차례 수
+    this.lastTurnAt = 0;   // 마지막 통역이 끝난 때(performance.now)
+    this._handle = '';     // 세션 이어가기 표(깊은 통역 — 다시 이어도 앞 대사를 기억하게)
+    this._turnNo = 0;      // 받은 음성 토막에 붙이는 차례 번호
+    this._playingTurn = -1;
+    this._talk = 0;        // 지난 차례 뒤로 이어진 말소리 시간(초) — 끝을 못 잡을 때 대비
+    this._talkAll = 0;     // 시작한 뒤 들린 말소리 시간(초)
+    this._lvl = 0.01;      // 들어오는 소리의 평소 크기
+    this.ends = 0;         // 말 끝을 대신 알려 준 횟수
     this.voice = voice;    // 정해 둔 목소리 이름(비우면 말하는 사람의 목소리를 그때그때 따라 한다 — 오래 쓰면 흔들릴 수 있다)
     this.mount = mount;    // 작은 화면(영상 칸)을 보여 줄 자리
     this.onState = null;   // ('connecting' | 'listening' | 'speaking' | 'reconnecting')
@@ -145,38 +170,62 @@ export class LiveDub {
 
   _state(s) { if (s !== this.state) { this.state = s; this.onState && this.onState(s); } }
 
+  _setup() {
+    const title = this.title ? ` 지금 보는 작품은 「${this.title}」입니다. 이 작품의 인물 이름과 용어는 한국에서 통용되는 표기에 맞추세요.` : '';
+    if (this.mode === 'deep') {
+      return {
+        model: `models/${DEEP_MODEL}`,
+        systemInstruction: { parts: [{ text: DEEP_GUIDE + title }] },
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice || 'Kore' } }, languageCode: 'ko-KR' },
+        },
+        realtimeInputConfig: {
+          // 문서 권고(500~800 ms): 말 끝을 0.6초 쉼으로 본다. 통역하는 동안 TV 말이 이어져도 통역을 끊지 않는다(NO_INTERRUPTION).
+          automaticActivityDetection: { silenceDurationMs: 600, prefixPaddingMs: 200 },
+          activityHandling: 'NO_INTERRUPTION',
+          turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',
+        },
+        // 문맥을 최근 몇 분만 남긴다 — 15분 세션 한도를 없애고, 무료 한도(분당 6만 5천 토큰) 안에 머물게
+        contextWindowCompression: { triggerTokens: '6000', slidingWindow: { targetTokens: '3000' } },
+        sessionResumption: this._handle ? { handle: this._handle } : {},
+      };
+    }
+    return {
+      model: `models/${LIVE_MODEL}`,
+      systemInstruction: { parts: [{ text: GUIDE + title }] },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        ...(this.voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice } } } } : {}),
+        translationConfig: { targetLanguageCode: 'ko', echoTargetLanguage: false },
+      },
+    };
+  }
+
   _connect() {
     if (!this.running) return;
     let ws;
     try { ws = new WebSocket(this.url()); }
     catch (e) { this._fail('통역 서버에 연결하지 못했습니다: ' + e.message); return; }
-    ws.onopen = () => {
-      const guide = this.title ? `${GUIDE} 지금 보는 작품은 「${this.title}」입니다. 이 작품의 인물 이름과 용어는 한국에서 통용되는 표기에 맞추세요.` : GUIDE;
-      ws.send(JSON.stringify({
-        setup: {
-          model: `models/${LIVE_MODEL}`,
-          systemInstruction: { parts: [{ text: guide }] },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            ...(this.voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice } } } } : {}),
-            translationConfig: { targetLanguageCode: 'ko', echoTargetLanguage: false },
-          },
-        },
-      }));
-    };
+    // 받은 메시지를 도착한 순서 그대로 처리한다 — 이진 메시지를 기다렸다(await) 읽으면 뒤에 온 '차례 끝'이 앞의 음성보다 먼저 처리될 수 있다
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { ws._opened = true; ws.send(JSON.stringify({ setup: this._setup() })); };
     ws.onmessage = async (event) => {
       let msg;
-      try { msg = JSON.parse(typeof event.data === 'string' ? event.data : await event.data.text()); }
+      try { msg = JSON.parse(typeof event.data === 'string' ? event.data : event.data instanceof ArrayBuffer ? UTF8.decode(event.data) : await event.data.text()); }
       catch { return; }
       if (msg.setupComplete) {
         const old = this.ws;
-        this.ws = ws; this.ready = true; this._retry = 0;
+        this.ws = ws; this.ready = true; this._retry = 0; ws._ready = true;
         if (old && old !== ws && old.readyState === WebSocket.OPEN) { try { old.close(1000, 'Replaced'); } catch { /* 이미 닫힘 */ } }
         return;
       }
-      if (msg.goAway) { // 곧 끊긴다는 예고(60분 한도 등) — 새 연결을 먼저 열어 두고 갈아탄다
+      if (msg.sessionResumptionUpdate) { const u = msg.sessionResumptionUpdate; if (u.resumable && u.newHandle) this._handle = u.newHandle; }
+      if (msg.goAway) { // 곧 끊긴다는 예고(60분 한도 등) — 새 연결을 먼저 열어 두고 갈아탄다(깊은 통역은 이어가기 표로 앞 대사를 기억한 채)
         this.reconnects++;
         this._connect();
         return;
@@ -189,9 +238,11 @@ export class LiveDub {
       if (code && code !== this.lang) { this.lang = code; this.onLang && this.onLang(code); }
       if (c.outputTranscription && c.outputTranscription.text) this._text('ko', c.outputTranscription.text);
       for (const part of (c.modelTurn && c.modelTurn.parts) || []) {
-        if (part.inlineData && part.inlineData.data) this._play(fromBase64(part.inlineData.data));
+        if (part.inlineData && part.inlineData.data) { this._talk = 0; this._play(fromBase64(part.inlineData.data)); }
       }
+      if (c.interrupted) this._clearQueue(); // 통역이 중간에 끊겼다고 알려 오면 줄에 선 소리를 비운다
       if (c.turnComplete || c.generationComplete) { this._turnEnd = true; this._phrase++; this._seg++; } // 한 차례 말이 끝나면 새 구절로
+      if (c.turnComplete) { this._turnNo++; this.turns++; this.lastTurnAt = performance.now(); this._talk = 0; }
     };
     ws.onerror = () => { /* onclose 에서 처리 */ };
     ws.onclose = (event) => {
@@ -206,6 +257,11 @@ export class LiveDub {
         return;
       }
       const hit = WHY.find(([re]) => re.test(reason));
+      // 깊은 통역 모델이 설정을 받아 주지 않거나(처음 연결이 바로 끊김) 한도에 걸리면, 빠른 통역으로 바꾼다
+      if (this.mode === 'deep' && (!hit || hit[2] !== 'badKey') && (!ws._ready || (hit && hit[2] === 'quota'))) {
+        this._fallback(hit && hit[2] === 'quota' ? '깊은 통역의 무료 한도에 걸려' : `깊은 통역 모델에 연결하지 못해(${event.code}${reason ? ' ' + reason.slice(0, 80) : ''})`);
+        return;
+      }
       if (hit) { this._fail(hit[1], hit[2]); return; }
       if (this._retry >= 5) { this._fail(`통역 서버와 연결이 자꾸 끊깁니다(${event.code}${reason ? ' ' + reason : ''}). 잠시 뒤 다시 해 주세요.`); return; }
       // 그 밖의 끊김(잠깐의 인터넷 문제, 서버 쪽 정리)은 조금 쉬었다 다시 잇는다
@@ -214,10 +270,23 @@ export class LiveDub {
     };
   }
 
+  _fallback(why) {
+    if (!this.running) return;
+    this._fail(why, 'fallback');
+  }
+
+  _clearQueue() {
+    for (const n of this._nodes) { try { n.stop(); } catch { /* 이미 끝남 */ } }
+    this._nodes.clear();
+    this._q = []; this._qSecs = 0;
+    this._nextAt = 0;
+  }
+
   _fail(text, kind) {
     this.running = false;
     clearInterval(this._watch);
     this.mic.onChunk = null;
+    if (kind === 'fallback' && this.onFallback) { this.onFallback(text); return; }
     this.onError && this.onError(text, kind || '');
   }
 
@@ -243,6 +312,27 @@ export class LiveDub {
       realtimeInput: { audio: { data: toBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)), mimeType: 'audio/pcm;rate=16000' } },
     }));
     this.sent++;
+    if (this.mode === 'deep') this._watchTalk(pcm, ws);
+  }
+
+  // 깊은 통역: 말 끝을 지켜본다.
+  //  ① 배경 음악·효과음 때문에 구글이 '말이 끝났다'를 못 잡으면 통역이 안 나온다 —
+  //     말소리가 9초 넘게 이어지면 소리가 잦아드는 순간에(12초면 그냥) '여기서 끊어 통역해 달라'(audioStreamEnd)를 보낸다.
+  //  ② 말소리가 25초 넘게 들렸는데 통역이 한 번도 안 나오면 이 모델이 안 되는 것으로 보고 빠른 통역으로 바꾼다.
+  _watchTalk(pcm, ws) {
+    let sq = 0;
+    for (let i = 0; i < pcm.length; i += 4) sq += pcm[i] * pcm[i];
+    const r = Math.sqrt(sq / (pcm.length / 4)) / 32768;
+    const secs = pcm.length / 16000;
+    const loud = r > Math.max(0.004, this._lvl * 0.35);
+    if (loud) { this._lvl = this._lvl * 0.98 + r * 0.02; this._talk += secs; this._talkAll += secs; }
+    const dip = r < this._lvl * 0.25;
+    const knob = (k, d) => +(localStorage.getItem('tvdub.' + k) || 0) || d; // (시험할 때만 시간을 줄인다)
+    if ((this._talk > knob('talkSoft', 9) && dip) || this._talk > knob('talkHard', 12)) {
+      try { ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); this.ends++; } catch { /* 이미 닫힘 */ }
+      this._talk = 0; // 다음 소리를 보내면 흐름이 다시 열린다(문서)
+    }
+    if (!this.turns && !this.got && this._talkAll > knob('deepSilent', 25)) this._fallback('깊은 통역이 25초 동안 아무 말도 하지 않아');
   }
 
   // 돌아온 한국어 음성 토막을 끊김 없이 이어서 튼다
@@ -271,7 +361,7 @@ export class LiveDub {
       if (this._inQuiet >= 0.12) this._seg++;
       this._inQuiet = 0;
     }
-    this._q.push({ buf, secs, quiet, phrase: this._phrase, seg: this._seg });
+    this._q.push({ buf, secs, quiet, phrase: this._phrase, seg: this._seg, turn: this._turnNo });
     this._qSecs += secs;
     this._pump();
   }
@@ -294,15 +384,22 @@ export class LiveDub {
       if (keep.length < this._q.length) { this._q = keep; this.flushes++; }
     };
     // (판 31: 대표님이 '몇 초 늦더라도 맥락 통역'보다 '영상 속도를 따라가기'를 고름 — 일찍 버린다. 말 빠르기는 그대로 둔다.)
-    if (this.behind > 3) dropOlder('phrase', this._playingPhrase);
-    if (Math.max(0, this._nextAt - now) + this._qSecs > 5) dropOlder('seg', this._playingSeg);
+    if (this.mode === 'deep') {
+      // 깊은 통역은 한 차례 통역이 문장이 끝난 뒤 한꺼번에 몰려온다 — 몇 초 밀리는 것이 정상이다.
+      // 10초 넘게 밀릴 때만, 아직 시작 안 한 '지난 차례'를 통째로 버린다(마디 단위로는 버리지 않는다).
+      if (this.behind > 10) dropOlder('turn', this._playingTurn);
+    } else {
+      if (this.behind > 3) dropOlder('phrase', this._playingPhrase);
+      if (Math.max(0, this._nextAt - now) + this._qSecs > 5) dropOlder('seg', this._playingSeg);
+    }
+    const trimAt = this.mode === 'deep' ? 3 : 0.6, trimTo = this.mode === 'deep' ? 0.3 : 0.15;
     // 1.5초 앞까지 걸어 둔다 — 화면이 잠깐 멈추거나 타이머가 늦어져도 말이 끊기지 않게
     while (this._q.length && this._nextAt - now < 1.5) {
       const it = this._q.shift();
       this._qSecs -= it.secs;
       if (it.quiet) {
         this._runQuiet += it.secs;
-        if (this.behind > 0.6 && this._runQuiet > 0.15) { this.skipSec += it.secs; continue; } // 밀리기 시작하면 쉼을 0.15초로 줄인다(낱말 속은 안 건드림)
+        if (this.behind > trimAt && this._runQuiet > trimTo) { this.skipSec += it.secs; continue; } // 밀리면 긴 쉼만 줄인다(낱말 속은 안 건드림)
       } else this._runQuiet = 0;
       const node = ctx.createBufferSource();
       node.buffer = it.buf;
@@ -312,7 +409,7 @@ export class LiveDub {
       node._at = this._nextAt;
       node.start(this._nextAt);
       this._nextAt += it.secs;
-      this._playingPhrase = it.phrase; this._playingSeg = it.seg;
+      this._playingPhrase = it.phrase; this._playingSeg = it.seg; this._playingTurn = it.turn;
       this._played.push(it); if (this._played.length > 4000) this._played.splice(0, 2000); // (시험·점검용)
     }
     this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now + this._qSecs) * 1000 - 200);
