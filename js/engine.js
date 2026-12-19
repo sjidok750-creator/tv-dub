@@ -9,12 +9,13 @@ const NEAR = 45; // 맞은 뒤에는 이 범위 안에서 먼저 찾는다(초)
 
 export class Engine {
   /** pack = 꾸러미, mic = Mic, asr = Asr, speaker = Speaker */
-  constructor({ pack, mic, asr, speaker, fromStart }) {
+  constructor({ pack, mic, asr, speaker, fromStart, startAt }) {
     this.pack = pack; this.mic = mic; this.asr = asr; this.speaker = speaker;
     this.index = buildIndex(pack.sync);
     this.tracker = new Tracker();
     this.gate = new SoundGate();
     this.fromStart = !!fromStart;
+    this.startAt = startAt > 0 ? startAt : 0; // 처음 소리가 났을 때의 영상 시각(사진에서 읽은 재생 위치)
     this.onState = null;
     this.stats = { runs: 0, ms: 0, heard: 0, matched: 0 };
     this._levels = []; this._started = false; this._timers = [];
@@ -40,7 +41,7 @@ export class Engine {
       this._levels.push(rms);
       if (this._levels.length > 3) {
         const base = Math.max(1e-5, Math.min(...this._levels.slice(0, 3)));
-        if (rms > base * 3) { this._started = true; this.tracker.assume(t - 0.5, 0); }
+        if (rms > base * 3) { this._started = true; this.tracker.assume(t - 0.5, this.startAt); }
       }
     }
     const ev = this.gate.push(rms);

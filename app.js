@@ -19,7 +19,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 13';
+const VERSION = '12.19 · 14';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -48,9 +48,17 @@ $('updateBtn').onclick = async () => {
 };
 // 켤 때와 다시 앞으로 나올 때 새 판이 있으면 첫 화면 위에 알림 띠를 보여 준다
 async function hintUpdate() {
-  if (state.engine) return;
+  if (state.engine || state.busy) return; // 통역 중이거나 준비 중에는 건드리지 않는다
   const r = await latestVersion();
-  $('newVer').classList.toggle('hide', r !== 'new');
+  if (r !== 'new') { $('newVer').classList.add('hide'); return; }
+  // 새 판은 스스로 받는다 — 하루에 한 번까지만(혹시 받아도 그대로면 되풀이하지 않고 띠만 보여 준다)
+  const today = new Date().toDateString();
+  if (localStorage.getItem('tvdub.autoUpdate') !== today && !state.engine && !state.busy) {
+    localStorage.setItem('tvdub.autoUpdate', today);
+    takeUpdate();
+    return;
+  }
+  $('newVer').classList.remove('hide');
 }
 $('newVer').onclick = () => { $('newVer').textContent = '새 판을 받는 중입니다'; takeUpdate(); };
 hintUpdate();
@@ -186,6 +194,7 @@ $('photo').addEventListener('change', async () => {
   if (!getKey()) { msg.textContent = '사진으로 알아보려면 설정에 구글 키가 있어야 합니다. 없으면 작품 이름을 직접 적어 주세요.'; return; }
   // 몇 초째 무엇을 하고 있는지 보여 준다 — 멈춘 것처럼 보이지 않게
   const t0 = Date.now();
+  let auto = false;
   let doing = '사진을 보고 있습니다';
   const show = () => { msg.textContent = `${doing} · ${Math.round((Date.now() - t0) / 1000)}초`; };
   const tick = setInterval(show, 1000);
@@ -199,15 +208,16 @@ $('photo').addEventListener('change', async () => {
     if (r.title) $('title').value = r.title + (ep ? ' ' + ep : '');
     if (r.language) { const code = r.language.slice(0, 2).toLowerCase(); if ([...$('lang').options].some((o) => o.value === code)) $('lang').value = code; }
     const pos = r.position_seconds >= 0 ? ` 지금 ${fmt(r.position_seconds)} 근처입니다.` : '';
-    const need = r.kind === 'youtube' ? '이제 「준비 시작」을 누르면 영상을 찾아 대사를 받습니다.'
-      : r.kind === 'broadcast' ? '생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.'
-      : '이제 「준비 시작」을 누르면 자막을 찾아 준비합니다.';
+    if (!r.title) { msg.className = 'note'; msg.textContent = '무슨 작품인지 알아보지 못했습니다. 제목이 보이게 다시 찍거나, 아래에 작품 이름을 적어 주세요.'; return; }
+    if (r.kind === 'broadcast') { msg.className = 'note'; msg.textContent = `방송 「${r.title}」로 알아봤습니다. 생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.`; return; }
     msg.className = 'note good';
-    msg.textContent = `${KIND[r.kind] || '영상'}${r.title ? ' 「' + r.title + '」' : ''}로 알아봤습니다.${pos} ${need}`;
+    msg.textContent = `${KIND[r.kind] || '영상'} 「${r.title}」로 알아봤습니다.${pos} 바로 준비를 시작합니다.`;
+    auto = true; // 찍기만 하면 준비 → 통역 시작까지 이어서 한다
   } catch (e) {
     msg.textContent = e.badKey ? '사진을 알아보려면 구글 키가 맞아야 합니다. 설정을 열어 두었으니 키를 다시 붙여 넣어 주세요.' : '사진을 알아보지 못했습니다. ' + e.message;
     if (e.badKey) openSettings('key');
   } finally { clearInterval(tick); onNotice(null); }
+  if (auto) prepare(true);
 });
 
 // ---------- 사전작업 ----------
@@ -303,12 +313,16 @@ function fitKorean(sync, cands) {
   return shiftCues(best.ko, best.a).map((c) => ({ start: c.start, end: c.end, ko: speakable(c.text) })).filter((c) => c.ko);
 }
 
-$('go').addEventListener('click', async () => {
+// 준비: 대사 받기 → 한국어 대사 → 소리 알아듣기 준비 → 저장 → 재생 화면에서 통역 시작까지 이어서 한다
+async function prepare(auto) {
+  if (state.busy) return;
+  state.busy = true;
   const err = $('prepErr');
   err.textContent = '';
   const st = steps(['대사 받기', '한국어 대사 만들기', '소리 알아듣기 준비', '저장']);
   let at = 0;
   $('go').disabled = true;
+  if (auto) $('steps').scrollIntoView({ block: 'center', behavior: 'smooth' });
   onNotice((t) => st.now(at, t));
   try {
     const title = $('title').value.trim();
@@ -369,13 +383,15 @@ $('go').addEventListener('click', async () => {
     st.done(3);
     drawPacks();
     openPack(pack);
+    start(true); // 누르지 않아도 바로 통역을 시작해 본다(기기가 누름을 요구하면 「시작」 단추가 남는다)
   } catch (e) {
     st.fail(at);
     err.textContent = e.message;
     if (e.badKey) openSettings('key');
     else if (e.openSet || e.needKey) openSettings('subKey');
-  } finally { $('go').disabled = false; onNotice(null); }
-});
+  } finally { $('go').disabled = false; onNotice(null); state.busy = false; }
+}
+$('go').addEventListener('click', () => prepare(false));
 
 // ---------- 재생 ----------
 function show(id) {
@@ -427,7 +443,8 @@ $('later').onclick = () => shift(+0.2);
 
 const LABEL = { search: ['위치 찾는 중', 'search'], locked: ['통역 중', 'locked'], hold: ['잠시 멈춤', 'hold'] };
 
-async function start() {
+async function start(auto) {
+  if (state.engine) return;
   const errEl = $('playErr');
   errEl.textContent = '';
   $('startBtn').disabled = true;
@@ -439,7 +456,8 @@ async function start() {
     await mic.start();
     state.mic = mic;
     state.viz.setAnalyser(mic.analyser);
-    const engine = new Engine({ pack: state.pack, mic, asr, speaker: sp, fromStart: $('fromStart').checked });
+    const hint = state.pack.hint > 5 ? state.pack.hint : 0; // 사진에 재생 위치가 보였으면 거기서부터로 본다
+    const engine = new Engine({ pack: state.pack, mic, asr, speaker: sp, fromStart: $('fromStart').checked, startAt: hint });
     state.engine = engine;
     engine.onState = (s) => {
       const waiting = s.state === 'search' && engine.fromStart && !engine._started;
@@ -452,11 +470,15 @@ async function start() {
     };
     engine.start();
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
-    $('playMsg').textContent = $('fromStart').checked ? '이제 영상을 처음부터 트세요.' : '영상을 트세요. 말소리를 몇 초 들으면 위치를 잡습니다.';
+    $('playMsg').textContent = !$('fromStart').checked ? '영상을 트세요. 말소리를 몇 초 들으면 위치를 잡습니다.' : hint ? `이제 영상을 트세요 (${fmt(hint)} 근처부터로 봅니다).` : '이제 영상을 처음부터 트세요.';
+    // 목소리가 실제로 나왔는지 본다 — 기기가 누름을 요구해 막았으면 단추를 보여 준다
+    setTimeout(() => { if (state.engine === engine && sp.sound && sp.started === 0) $('voiceBtn').classList.remove('hide'); }, 3500);
     $('startBtn').classList.add('hide'); $('stopBtn').classList.remove('hide'); $('fromStartRow').classList.add('hide');
   } catch (e) {
     $('playMsg').textContent = '';
-    errEl.textContent = /Permission|NotAllowed/i.test(String(e)) ? '마이크를 쓸 수 없습니다. 브라우저에서 마이크를 허용해 주세요.' : '시작하지 못했습니다. ' + e.message;
+    if (state.mic) { try { state.mic.stop(); } catch { /* 이미 꺼짐 */ } state.mic = null; }
+    if (auto) $('playMsg').textContent = '준비가 끝났습니다. 아래 「시작」을 한 번 눌러 주세요.'; // 저절로 시작하지 못한 것은 오류가 아니다
+    else errEl.textContent = /Permission|NotAllowed/i.test(String(e)) ? '마이크를 쓸 수 없습니다. 브라우저에서 마이크를 허용해 주세요.' : '시작하지 못했습니다. ' + e.message;
   } finally { $('startBtn').disabled = false; }
 }
 
@@ -470,9 +492,11 @@ function stop() {
   setPill('준비', '');
   $('clock').textContent = '';
   $('playMsg').textContent = ''; $('diag').textContent = '';
+  $('voiceBtn').classList.add('hide');
 }
 
-$('startBtn').onclick = start;
+$('startBtn').onclick = () => start(false);
+$('voiceBtn').onclick = () => { sp.warmup(); $('voiceBtn').classList.add('hide'); };
 $('stopBtn').onclick = stop;
 $('back').onclick = () => { stop(); drawPacks(); show('home'); };
 

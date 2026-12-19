@@ -41,7 +41,9 @@ export class Mic {
       this.ctx = new AC();
       src = this.ctx.createMediaStreamSource(this.stream);
     }
-    await this.ctx.resume();
+    // 기기가 '화면을 눌러야 소리 장치를 켠다'고 버티면 한없이 기다리지 않는다
+    await Promise.race([this.ctx.resume(), new Promise((ok) => setTimeout(ok, 1500))]);
+    if (this.ctx.state !== 'running') { this.stop(); const e = new Error('소리 장치를 켜려면 화면을 한 번 눌러야 합니다.'); e.needTap = true; throw e; }
     this.step = this.ctx.sampleRate / SR; // 들어오는 표본 몇 개가 16 kHz 표본 하나인가
     const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
     await this.ctx.audioWorklet.addModule(url);
