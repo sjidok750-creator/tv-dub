@@ -284,3 +284,7 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border: 0; bord
 
 #langTag { font-size: 12.5px; color: var(--ink-3); min-height: 16px; letter-spacing: 0; }
 #langTag:empty { display: none; }
+
+/* 검은 화면: 켜져 있지만 꺼진 것처럼 — 화면 전기를 거의 쓰지 않는다 */
+#dim { position: fixed; inset: 0; z-index: 200; background: #000; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 22vh; cursor: pointer; }
+#dim span { color: rgba(255, 255, 255, .16); font-size: 13px; letter-spacing: .02em; transition: transform 1s; }

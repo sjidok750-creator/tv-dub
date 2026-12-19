@@ -20,7 +20,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 22';
+const VERSION = '12.19 · 23';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -67,6 +67,13 @@ document.addEventListener('visibilitychange', async () => {
   if (document.hidden) return;
   hintUpdate();
   if ((state.live || state.engine) && navigator.wakeLock) { try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ } }
+  // 휴대폰을 잠그거나 다른 앱으로 가면 아이폰이 마이크를 끊는다 — 돌아오면 누르지 않아도 다시 통역을 시작한다
+  if (state.live && state.mic) {
+    const track = state.mic.stream && state.mic.stream.getAudioTracks()[0];
+    const dead = !track || track.readyState !== 'live' || track.muted || state.mic.ctx.state !== 'running' || !state.live.running;
+    if (dead) { stopLive(); openLive(); startLive(true); $('playMsg').textContent = '화면을 잠그거나 다른 앱에 다녀와서 끊겼던 통역을 다시 시작했습니다.'; }
+    else armDim();
+  }
 });
 
 // ---------- 설정 서랍 ----------
@@ -487,6 +494,7 @@ async function start(auto) {
       $('diag').textContent = `소리 ${Math.round(s.heardSec)}초 · 크기 ${(s.level * 1000).toFixed(1)} · 알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard}(모두 ${engine.stats.heardAll || 0}) · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started} · 목소리 ${sp.mode === 'google' ? '구글' : '기기'} · 마이크 끊김 ${engine.mic.gaps}회${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
     };
     engine.start();
+    setTimeout(armDim, 0);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     $('playMsg').textContent = !$('fromStart').checked ? '영상을 트세요. 말소리를 몇 초 들으면 위치를 잡습니다.' : hint ? `이제 영상을 트세요 (${fmt(hint)} 근처부터로 봅니다).` : '이제 영상을 처음부터 트세요.';
     // 목소리가 실제로 나왔는지 본다 — 기기가 누름을 요구해 막았으면 단추를 보여 준다
@@ -501,6 +509,7 @@ async function start(auto) {
 }
 
 function stop() {
+  clearTimeout(dimTimer); $('dim').classList.add('hide'); clearInterval(dimMove);
   state.engine && state.engine.stop();
   state.mic && state.mic.stop();
   state.wake && state.wake.release().catch(() => {});
@@ -587,6 +596,7 @@ async function startLive(auto) {
       if (kind === 'badKey') openSettings('key');
     };
     live.start();
+    setTimeout(armDim, 0);
     if ('mediaSession' in navigator) {
       try {
         navigator.mediaSession.metadata = new MediaMetadata({ title: '바로 통역', artist: 'TV 통역', artwork: [{ src: './icon-512.png', sizes: '512x512', type: 'image/png' }] });
@@ -614,6 +624,7 @@ async function startLive(auto) {
 
 function stopLive() {
   clearInterval(state.liveTimer);
+  clearTimeout(dimTimer); $('dim').classList.add('hide'); clearInterval(dimMove);
   if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'none'; } catch { /* 못 쓰는 기기 */ } }
   state.live && state.live.stop();
   state.mic && state.mic.stop();
@@ -624,6 +635,32 @@ function stopLive() {
   setPill('준비', '');
   $('playMsg').textContent = ''; $('diag').textContent = '';
 }
+
+// ---- 검은 화면(절전처럼) ----
+// 휴대폰을 잠그면 아이폰이 웹앱의 마이크를 끊어 통역이 멈춘다. 그래서 잠그는 대신, 화면을 켜 둔 채 검게 만든다.
+$('autoDim').checked = localStorage.getItem('tvdub.dim') !== '0';
+$('autoDim').addEventListener('change', () => { localStorage.setItem('tvdub.dim', $('autoDim').checked ? '1' : '0'); armDim(); });
+let dimTimer = 0, dimMove = 0;
+function wake() {
+  $('dim').classList.add('hide');
+  clearInterval(dimMove);
+  if (!$('play').classList.contains('hide')) state.viz.start();
+  armDim();
+}
+function goDim() {
+  if (!state.live && !state.engine) return;
+  $('dim').classList.remove('hide');
+  state.viz.stop(); // 안 보이는 그림은 그리지 않는다
+  let k = 0;
+  dimMove = setInterval(() => { k++; $('dimText').style.transform = `translate(${(k % 5 - 2) * 14}px, ${(k % 3 - 1) * 18}px)`; }, 60000); // 한자리에 오래 떠 있지 않게 조금씩 옮긴다
+}
+function armDim() {
+  clearTimeout(dimTimer);
+  if (!$('autoDim').checked || (!state.live && !state.engine)) return;
+  dimTimer = setTimeout(goDim, +(localStorage.getItem('tvdub.dimMs') || 30000)); // (시험할 때만 시간을 줄인다)
+}
+$('dim').addEventListener('click', wake);
+document.addEventListener('pointerdown', (e) => { if (e.target !== $('dim') && !$('dim').contains(e.target)) armDim(); }, true);
 
 $('earMode').checked = localStorage.getItem('tvdub.ear') === '1';
 $('earMode').addEventListener('change', () => {

@@ -216,6 +216,11 @@
         <input id="liveVol" type="range" min="0.4" max="3" step="0.1" value="1" aria-label="통역 소리 크기">
       </div>
       <div class="opt">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <div class="t"><b>화면 저절로 어둡게</b><span>30초 동안 누르지 않으면 검은 화면이 됩니다. 통역은 계속되고, 누르면 다시 켜집니다</span></div>
+        <label class="sw"><input id="autoDim" type="checkbox" checked aria-label="화면 저절로 어둡게"><i></i></label>
+      </div>
+      <div class="opt">
         <svg class="i"><use href="#i-ear"/></svg>
         <div class="t"><b>이어폰으로 듣는 중</b><span>이어폰을 꼈으면 켜 주세요. 통역이 끊기지 않고 TV 소리를 더 또렷하게 듣습니다</span></div>
         <label class="sw"><input id="earMode" type="checkbox" aria-label="이어폰으로 듣는 중"><i></i></label>
@@ -241,6 +246,9 @@
     <p id="diag"></p>
   </section>
 </main>
+
+<!-- 검은 화면: 화면이 꺼진 것처럼 보이지만 통역은 계속된다 -->
+<div id="dim" class="hide" role="button" aria-label="화면을 누르면 다시 켜집니다"><span id="dimText">통역 중 · 화면을 누르면 켜집니다</span></div>
 
 <!-- 설정 서랍 -->
 <dialog id="sheet" class="sheet">
