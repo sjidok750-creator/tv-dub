@@ -31,11 +31,26 @@ export class Speaker {
   }
 
   /** 사용자가 누른 순간에 한 번 불러 둔다 — 아이폰은 누름 없이 시작한 말을 막는다. */
+  /** 그 말이 끝나면(또는 4초가 지나면) 풀리는 약속을 돌려준다 — 마이크는 이 말이 끝난 뒤에 켠다. */
   warmup() {
-    if (!window.speechSynthesis) return;
+    if (!window.speechSynthesis) return Promise.resolve();
     this.pickVoice();
     // 들리는 말로 깨운다 — 목소리가 실제로 나오는지 바로 알 수 있고, 아이폰은 빈 말로는 깨워지지 않을 때가 있다
-    this._speak(this.sound ? '통역을 시작합니다.' : ' ', 1, this.sound ? 1 : 0);
+    return new Promise((done) => {
+      const timer = setTimeout(done, 4000);
+      const before = this.started;
+      const u = this._speak(this.sound ? '통역을 시작합니다.' : ' ', 1, this.sound ? 1 : 0);
+      setTimeout(() => { if (this.started === before) done(); }, 1500); // 기기가 막아서 말이 시작도 안 됐으면 오래 기다리지 않는다
+      const end = () => { clearTimeout(timer); done(); };
+      u.addEventListener('end', end); u.addEventListener('error', end);
+    });
+  }
+
+  /** 앱이 지금 제 목소리로 말하고 있는가(끝난 직후 0.4초까지 포함) */
+  busy() {
+    if (!window.speechSynthesis) return false;
+    if (speechSynthesis.speaking || speechSynthesis.pending) { this._spokeAt = performance.now(); return true; }
+    return this._spokeAt != null && performance.now() - this._spokeAt < 400;
   }
 
   // 아이폰에서 안전하게 말하기: 멈춘 상태를 풀고, 앞말을 끊었으면 조금 뒤에 새 말을 건다(끊자마자 걸면 새 말이 사라진다)
@@ -50,6 +65,7 @@ export class Speaker {
     this._keep.push(u); if (this._keep.length > 6) this._keep.shift(); // 말하는 도중에 치워지지 않게 쥐고 있는다
     const go = () => { try { ss.resume(); ss.speak(u); } catch (e) { this.lastError = String(e.message || e); } };
     if (ss.speaking || ss.pending) { ss.cancel(); setTimeout(go, 90); } else go();
+    return u;
   }
 
   _point(media) { // media 뒤에 시작하는 첫 줄로 바늘을 옮긴다

@@ -19,7 +19,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 14';
+const VERSION = '12.19 · 15';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -448,10 +448,11 @@ async function start(auto) {
   const errEl = $('playErr');
   errEl.textContent = '';
   $('startBtn').disabled = true;
-  sp.warmup(); // 누른 순간에 목소리를 깨워 둔다
+  const said = sp.warmup(); // 누른 순간에 목소리를 깨워 둔다("통역을 시작합니다")
   try {
     $('playMsg').textContent = '소리 알아듣기를 준비하고 있습니다';
     const asr = await ensureAsr((a, b) => { $('playMsg').textContent = `소리 알아듣기를 준비하고 있습니다 · ${mb(a, b)}`; });
+    await said; // 앱의 첫 말이 끝난 뒤에 마이크를 켠다 — 제 목소리를 TV 소리로 잘못 듣지 않게
     const mic = new Mic();
     await mic.start();
     state.mic = mic;
@@ -466,7 +467,10 @@ async function start(auto) {
       state.viz.setState(s.state);
       $('clock').textContent = s.media != null ? fmt(s.media) : '';
       if (s.state === 'locked' && !s.tentative) $('playMsg').textContent = '';
-      $('diag').textContent = `알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard} · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started}${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
+      // 마이크 소리가 끊겼으면 한 번은 스스로 다시 켠다
+      if (s.micDead && !state.micRetry) { state.micRetry = true; stop(); start(true); return; }
+      if (s.micDead) errEl.textContent = '마이크 소리가 들어오지 않습니다. 「그만」을 눌렀다가 「시작」을 다시 눌러 주세요.';
+      $('diag').textContent = `소리 ${Math.round(s.heardSec)}초 · 크기 ${(s.level * 1000).toFixed(1)} · 알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard} · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started}${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
     };
     engine.start();
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }

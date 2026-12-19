@@ -36,6 +36,9 @@ export class Engine {
   }
 
   _level(rms, t) {
+    this.level = rms;
+    // 앱이 제 목소리로 말하는 동안의 소리는 TV 소리가 아니다 — 크기 판단에서 뺀다(이어폰이 아니면 마이크에 그대로 들어온다)
+    if (this.speaker.busy()) return;
     // '처음부터 봅니다': 켠 직후 1.5초의 방 소리를 재 두고, 그보다 뚜렷이 큰 첫 소리를 영상 0초로 임시로 잡는다
     if (this.fromStart && !this._started) {
       this._levels.push(rms);
@@ -53,11 +56,15 @@ export class Engine {
   }
 
   async _listen() {
-    if (this.asr.busy || this.gate.silent) return;
+    if (this.asr.busy) return;
     const got = this.mic.last(WIN);
     if (!got) return;
     if (this._lastEnd != null && got.end - this._lastEnd < STEP) return;
     this._lastEnd = got.end;
+    // 소리가 아예 없을 때만 건너뛴다. '조용하다'는 판단(gate)에 기대면, 그 판단이 틀렸을 때 영영 알아듣지 않게 된다.
+    let sq = 0;
+    for (let i = 0; i < got.audio.length; i += 16) sq += got.audio[i] * got.audio[i];
+    if (Math.sqrt(sq / (got.audio.length / 16)) < 0.0004) { this.stats.skipped = (this.stats.skipped || 0) + 1; return; }
     let res;
     try { res = await this.asr.run(got.audio, this.pack.lang || undefined); }
     catch (e) { this.error = e.message; return; }
@@ -77,10 +84,15 @@ export class Engine {
 
   _tick() {
     const now = this.mic.now();
+    // 마이크 소리가 실제로 들어오고 있는지 지켜본다(아이폰은 다른 소리가 끼어들면 마이크를 말없이 끊을 때가 있다)
+    const clock = performance.now();
+    if (this.mic.total !== this._seen) { this._seen = this.mic.total; this._seenAt = clock; this.micDead = false; }
+    else if (this._seenAt && clock - this._seenAt > 4000) this.micDead = true;
+    else if (!this._seenAt) this._seenAt = clock;
     const t = this.tracker;
     t.tick(now);
     const media = t.media(now);
     this.speaker.tick(media, t.speaking, now);
-    this.onState && this.onState({ state: t.state, tentative: !!t.tentative, media, delta: t.delta, stats: this.stats, quiet: this.gate.silent });
+    this.onState && this.onState({ state: t.state, tentative: !!t.tentative, media, delta: t.delta, stats: this.stats, quiet: this.gate.silent, micDead: !!this.micDead, heardSec: this.mic.total / 16000, level: this.level || 0 });
   }
 }
