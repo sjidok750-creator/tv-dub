@@ -220,20 +220,23 @@ export function youtubeId(url) {
  * 유튜브 영상(공개 영상만)에서 대사와 한국어 더빙 대사를 시각과 함께 받는다. 10분씩 끊어서 묻는다.
  * 반환 {sync, speak}. 시각은 모델이 들은 대로라 자막 파일보다 거칠 수 있다.
  */
-export async function youtubeLines(url, { title = '', onProgress, maxMinutes = 180 } = {}) {
+export async function youtubeLines(url, { title = '', duration = 0, onProgress, maxMinutes = 180 } = {}) {
   const id = youtubeId(url);
   if (!id) throw new Error('유튜브 주소를 알아보지 못했습니다.');
   const uri = `https://www.youtube.com/watch?v=${id}`;
   const SPAN = 600;
+  const whole = duration > 0 && duration <= 900; // 15분 안쪽 영상은 통째로 한 번에 묻는다(가장 단순한 요청)
   const sync = [], speak = [];
   for (let from = 0; from < maxMinutes * 60; from += SPAN) {
     let part;
+    const video = whole ? { type: 'video', uri } : { type: 'video', uri, processing: { type: 'static', start_offset: `${from}s`, end_offset: `${from + SPAN}s`, fps: 0.2 } };
+    const where = whole ? 'the video' : `this part of the video (this part begins at ${from} s)`;
     try {
       part = await askJson({
         system_instruction: DUB_RULES,
         input: [
-          { type: 'video', uri, processing: { type: 'static', start_offset: `${from}s`, end_offset: `${from + SPAN}s`, fps: 0.2 } },
-          { type: 'text', text: `Title: ${title || '(unknown)'}\nTranscribe every spoken line in this part of the video, in order, in the language spoken (verbatim, one short sentence or clause per item, at most about 12 words). "start" and "end" are seconds from the beginning of the WHOLE video (this part begins at ${from} s), to one decimal place, marking exactly when the words are spoken. "ko" is the Korean dubbing line for that item. Skip music and sound effects. If nobody speaks, return [].` },
+          video,
+          { type: 'text', text: `Title: ${title || '(unknown)'}\nTranscribe every spoken line in ${where}, in order, in the language spoken (verbatim, one short sentence or clause per item, at most about 12 words). "start" and "end" are seconds from the beginning of the WHOLE video, to one decimal place, marking exactly when the words are spoken. "ko" is the Korean dubbing line for that item. Skip music and sound effects. If nobody speaks, return [].` },
         ],
       }, YT_SCHEMA, { ms: 300000 });
     } catch (e) {
@@ -246,8 +249,10 @@ export async function youtubeLines(url, { title = '', onProgress, maxMinutes = 1
       sync.push({ start: p.start, end: Math.max(p.end, p.start + 0.3), text: p.text });
       speak.push({ start: p.start, end: Math.max(p.end, p.start + 0.3), ko: String(p.ko || '').trim() });
     }
-    onProgress && onProgress(from + SPAN);
-    if (good.length && good[good.length - 1].end < from + SPAN - 120) break; // 이 토막 끝 2분 넘게 말이 없으면 끝난 것으로
+    onProgress && onProgress(whole ? duration : from + SPAN);
+    if (whole) break;
+    if (duration > 0 && from + SPAN >= duration) break; // 영상 끝까지 받았다
+    if (!duration && good.length && good[good.length - 1].end < from + SPAN - 120) break; // 길이를 모를 때: 이 토막 끝 2분 넘게 말이 없으면 끝난 것으로
   }
   if (!sync.length) throw new Error('이 영상에서 대사를 받지 못했습니다.');
   return { sync, speak };

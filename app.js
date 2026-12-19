@@ -7,6 +7,7 @@ import { Mic } from './js/mic.js';
 import { Speaker } from './js/speaker.js';
 import { Engine } from './js/engine.js';
 import { Viz } from './js/viz.js';
+import { findYoutube } from './js/yt.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
@@ -18,9 +19,9 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 12';
+const VERSION = '12.19 · 13';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
-  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
+  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
 // 반환: 'same'(지금이 최신) · 'new'(새 판이 있음) · 'offline'(확인 못 함)
 async function latestVersion() {
@@ -198,10 +199,9 @@ $('photo').addEventListener('change', async () => {
     if (r.title) $('title').value = r.title + (ep ? ' ' + ep : '');
     if (r.language) { const code = r.language.slice(0, 2).toLowerCase(); if ([...$('lang').options].some((o) => o.value === code)) $('lang').value = code; }
     const pos = r.position_seconds >= 0 ? ` 지금 ${fmt(r.position_seconds)} 근처입니다.` : '';
-    const need = r.kind === 'youtube' ? '유튜브 주소를 아래 칸에 붙인 뒤 「준비 시작」을 눌러 주세요.'
+    const need = r.kind === 'youtube' ? '이제 「준비 시작」을 누르면 영상을 찾아 대사를 받습니다.'
       : r.kind === 'broadcast' ? '생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.'
       : '이제 「준비 시작」을 누르면 자막을 찾아 준비합니다.';
-    if (r.kind === 'youtube') selectTab('yt');
     msg.className = 'note good';
     msg.textContent = `${KIND[r.kind] || '영상'}${r.title ? ' 「' + r.title + '」' : ''}로 알아봤습니다.${pos} ${need}`;
   } catch (e) {
@@ -239,14 +239,14 @@ const mb = (a, b) => `${(a / 1048576).toFixed(0)} / ${(b / 1048576).toFixed(0)} 
 
 // 사진·이름으로 작품을 알아내고, 원어 자막과 한국어 자막을 받아 온다
 async function autoSubtitles(title, st) {
+  // 작품 정보: 사진에서 알아낸 것이 지금 이름과 같은 작품이면 그대로, 아니면 이름으로 다시 알아본다
+  let w = state.photo && state.photo.title && title.startsWith(state.photo.title) ? state.photo : null;
+  if (!w && getKey()) { st.now(0, '작품 알아보는 중'); try { w = await lookupWork(title); } catch { /* 이름만으로 찾는다 */ } }
+  if (w && w.kind === 'youtube') return { youtube: w }; // 유튜브 영상은 부른 쪽에서 영상을 찾아 대사를 받는다
   if (!getSubKey()) {
     const e = new Error('영화·시리즈 자막을 자동으로 받으려면 자막 키가 한 번 필요합니다. 설정을 열어 두었으니, 안내대로 무료 키를 받아 넣고 「준비 시작」을 다시 눌러 주세요.');
     e.openSet = true; throw e;
   }
-  // 작품 정보: 사진에서 알아낸 것이 지금 이름과 같은 작품이면 그대로, 아니면 이름으로 다시 알아본다
-  let w = state.photo && state.photo.title && title.startsWith(state.photo.title) ? state.photo : null;
-  if (!w && getKey()) { st.now(0, '작품 알아보는 중'); try { w = await lookupWork(title); } catch { /* 이름만으로 찾는다 */ } }
-  if (w && w.kind === 'youtube') { selectTab('yt'); throw new Error('유튜브 영상입니다. 유튜브 주소를 위 칸에 붙인 뒤 다시 눌러 주세요.'); }
   if (w && w.kind === 'broadcast') throw new Error('생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.');
   const parts = splitEpisode(title);
   const hasLatin = (t) => /[a-z]/i.test(t || '');
@@ -334,9 +334,21 @@ $('go').addEventListener('click', async () => {
     } else {
       if (!title) throw new Error('먼저 화면을 찍거나 작품 이름을 적어 주세요.');
       const r = await autoSubtitles(title, st);
-      sync = r.orig.map((c) => ({ ...c, text: plainOrig(c.text) })).filter((c) => c.text);
-      speak = fitKorean(sync, r.koCands);
-      st.done(0, `대사 ${sync.length}줄${speak ? ' · 한국어 자막 찾음' : ''}`);
+      if (r.youtube) {
+        // 유튜브 영상: 제목으로 영상을 찾고, 구글이 영상을 직접 보고 대사를 받아 적는다
+        st.now(0, '유튜브에서 영상 찾는 중');
+        const hit = await findYoutube(r.youtube.title || title, { channel: r.youtube.channel || '' });
+        if (!hit) { selectTab('yt'); throw new Error('유튜브에서 이 영상을 찾지 못했습니다. 유튜브 앱에서 공유 → 링크 복사한 주소를 위 칸에 붙인 뒤 다시 눌러 주세요.'); }
+        $('yt').value = `https://youtu.be/${hit.id}`;
+        st.now(0, '영상을 보며 대사 받는 중');
+        const y = await youtubeLines($('yt').value, { title: hit.title, duration: hit.sec || 0, onProgress: (sec) => st.now(0, `${fmt(sec)} 까지`) });
+        sync = y.sync; speak = y.speak;
+        st.done(0, `「${hit.title}」 ${sync.length}줄`);
+      } else {
+        sync = r.orig.map((c) => ({ ...c, text: plainOrig(c.text) })).filter((c) => c.text);
+        speak = fitKorean(sync, r.koCands);
+        st.done(0, `대사 ${sync.length}줄${speak ? ' · 한국어 자막 찾음' : ''}`);
+      }
     }
 
     at = 1; st.now(1);
