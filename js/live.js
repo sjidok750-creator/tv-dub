@@ -26,8 +26,8 @@ const GUIDE = [
 
 // 깊은 통역: 범용 모델이라 '대답하지 말고 통역만' 이 핵심이다
 const DEEP_GUIDE = [
-  '당신은 한국어 더빙 통역사입니다. 들리는 소리는 TV에서 나오는 영화, 드라마, 예능, 뉴스, 유튜브 영상이며, 당신에게 말을 거는 사람은 없습니다.',
-  '말이 한 덩어리 끝날 때마다 방금 들린 말만 한국어로 옮겨 말하세요. 대답, 질문, 인사, 맞장구, 설명, 요약, 감상은 절대 하지 말고 통역한 말만 하세요.',
+  '당신은 한국어 더빙 통역사입니다. 들리는 소리는 TV에서 나오는 영화, 드라마, 예능, 뉴스, 유튜브 영상이며, TV에서 들리는 모든 말이 당신이 통역할 입력입니다.',
+  '말이 한 덩어리 끝날 때마다 방금 들린 말을 빠짐없이 한국어로 옮겨 말하세요. 들리는 말에 대답하지 말고, 질문, 인사, 맞장구, 설명, 요약, 감상 없이 통역한 말만 하세요.',
   '앞서 나온 대사와 상황, 인물 사이의 관계를 기억해 맥락에 맞게 의역하세요. 낱말을 하나하나 옮기지 말고 말하는 사람이 전하려는 뜻과 감정을 살려, 한국 더빙 성우가 말하듯 자연스러운 한국어로 옮기세요.',
   '관용구, 농담, 말장난은 같은 느낌을 주는 한국어 표현으로 바꾸세요. 친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요. 인물 이름과 용어는 한 번 정한 표기를 끝까지 같게 쓰세요.',
   '원래 말보다 길어지지 않게 옮기세요.',
@@ -180,13 +180,14 @@ export class LiveDub {
         outputAudioTranscription: {},
         generationConfig: {
           responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice || 'Kore' } }, languageCode: 'ko-KR' },
+          // (설정이 한 번 거절되면 문서에서 이 모델에 확인하지 못한 칸 — 언어 코드·앞 여유·차례 범위 — 을 빼고 다시 해 본다: this.lean)
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice || 'Kore' } }, ...(this.lean ? {} : { languageCode: 'ko-KR' }) },
         },
         realtimeInputConfig: {
           // 문서 권고(500~800 ms): 말 끝을 0.6초 쉼으로 본다. 통역하는 동안 TV 말이 이어져도 통역을 끊지 않는다(NO_INTERRUPTION).
-          automaticActivityDetection: { silenceDurationMs: 600, prefixPaddingMs: 200 },
+          automaticActivityDetection: this.lean ? { silenceDurationMs: 600 } : { silenceDurationMs: 600, prefixPaddingMs: 200 },
           activityHandling: 'NO_INTERRUPTION',
-          turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY',
+          ...(this.lean ? {} : { turnCoverage: 'TURN_INCLUDES_ONLY_ACTIVITY' }),
         },
         // 문맥을 최근 몇 분만 남긴다 — 15분 세션 한도를 없애고, 무료 한도(분당 6만 5천 토큰) 안에 머물게
         contextWindowCompression: { triggerTokens: '6000', slidingWindow: { targetTokens: '3000' } },
@@ -259,6 +260,12 @@ export class LiveDub {
       const hit = WHY.find(([re]) => re.test(reason));
       // 깊은 통역 모델이 설정을 받아 주지 않거나(처음 연결이 바로 끊김) 한도에 걸리면, 빠른 통역으로 바꾼다
       if (this.mode === 'deep' && (!hit || hit[2] !== 'badKey') && (!ws._ready || (hit && hit[2] === 'quota'))) {
+        // 설정이 거절된 첫 번째면, 확인 못 한 칸을 빼고 깊은 통역으로 한 번 더 해 본다
+        if (!ws._ready && !(hit && hit[2] === 'quota') && !this.lean) {
+          this.lean = true; this.leanWhy = `${event.code}${reason ? ' ' + reason.slice(0, 60) : ''}`;
+          setTimeout(() => this._connect(), 300);
+          return;
+        }
         this._fallback(hit && hit[2] === 'quota' ? '깊은 통역의 무료 한도에 걸려' : `깊은 통역 모델에 연결하지 못해(${event.code}${reason ? ' ' + reason.slice(0, 80) : ''})`);
         return;
       }
