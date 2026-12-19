@@ -2,7 +2,9 @@
 // 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
 // 주고받는 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/live-api/live-translate)의 WebSocket 보기 그대로다.
 
-const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+import { keepAwake } from './awake.js';
+
+const WS_URL ='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 export const LIVE_MODEL = 'gemini-4-live-translate';
 const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
 
@@ -65,14 +67,13 @@ export class LiveDub {
     const ctx = this.mic.ctx;
     this.gain = ctx.createGain();
     this.gain.gain.value = 1;
-    // 통역 소리는 '소리 재생 칸'(<audio>)으로 내보낸다. 마이크 + 재생 칸은 휴대폰이 통화로 여기는 꼴이라,
-    // 화면이 꺼지거나 다른 앱으로 넘어가도 계속 들릴 수 있다. 이 길이 안 되는 기기에서는 소리 장치로 바로 내보낸다.
+    // 통역 소리는 '영상 칸'으로 내보낸다(아주 작은 그림과 함께). 휴대폰은 영상을 재생하는 동안에는 스스로 잠기지 않고,
+    // 마이크 + 재생 칸은 통화로 여기는 꼴이다. 이 길이 안 되는 기기에서는 소리 장치로 바로 내보낸다.
     this.route = 'direct';
     try {
       const dest = ctx.createMediaStreamDestination();
-      const el = new Audio();
-      el.autoplay = true; el.playsInline = true;
-      el.srcObject = dest.stream;
+      this.awake = keepAwake(ctx, dest.stream);
+      const el = this.awake.el;
       this.gain.connect(dest);
       this.el = el; this.route = 'element';
       const direct = () => { // 재생 칸이 거절되면 바로 내보내는 길로 바꾼다
@@ -111,7 +112,8 @@ export class LiveDub {
     }
     try { this.gain && this.gain.disconnect(); } catch { /* 이미 끊김 */ }
     try { this.mic.ctx.removeEventListener('statechange', this._onCtx); } catch { /* 이미 닫힘 */ }
-    if (this.el) { try { this.el.pause(); this.el.srcObject = null; } catch { /* 이미 멈춤 */ } this.el = null; }
+    if (this.awake) { this.awake.stop(); this.awake = null; }
+    this.el = null;
   }
 
   _state(s) { if (s !== this.state) { this.state = s; this.onState && this.onState(s); } }

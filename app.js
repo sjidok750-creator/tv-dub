@@ -9,6 +9,7 @@ import { Engine } from './js/engine.js';
 import { Viz } from './js/viz.js';
 import { findYoutube } from './js/yt.js';
 import { LiveDub } from './js/live.js';
+import { keepAwake } from './js/awake.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
@@ -20,9 +21,9 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 23';
+const VERSION = '12.19 · 24';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
-  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
+  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
 // 반환: 'same'(지금이 최신) · 'new'(새 판이 있음) · 'offline'(확인 못 함)
 let latest = ''; // 서버에 올라와 있는 판
@@ -494,6 +495,7 @@ async function start(auto) {
       $('diag').textContent = `소리 ${Math.round(s.heardSec)}초 · 크기 ${(s.level * 1000).toFixed(1)} · 알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard}(모두 ${engine.stats.heardAll || 0}) · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started} · 목소리 ${sp.mode === 'google' ? '구글' : '기기'} · 마이크 끊김 ${engine.mic.gaps}회${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
     };
     engine.start();
+    try { state.awake = keepAwake(mic.ctx); } catch { /* 못 쓰는 기기 */ }
     setTimeout(armDim, 0);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     $('playMsg').textContent = !$('fromStart').checked ? '영상을 트세요. 말소리를 몇 초 들으면 위치를 잡습니다.' : hint ? `이제 영상을 트세요 (${fmt(hint)} 근처부터로 봅니다).` : '이제 영상을 처음부터 트세요.';
@@ -509,6 +511,7 @@ async function start(auto) {
 }
 
 function stop() {
+  if (state.awake) { state.awake.stop(); state.awake = null; }
   clearTimeout(dimTimer); $('dim').classList.add('hide'); clearInterval(dimMove);
   state.engine && state.engine.stop();
   state.mic && state.mic.stop();
@@ -609,7 +612,7 @@ async function startLive(auto) {
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? '재생 칸' : '바로'} · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다
