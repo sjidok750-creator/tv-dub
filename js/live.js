@@ -74,6 +74,8 @@ export class LiveDub {
     this._runQuiet = 0;    // 트는 쪽에서 이어진 쉼(초)
     this.dropSec = 0;      // 너무 밀려 버린 지난 구절(초)
     this._playingPhrase = -1;
+    this._seg = 0;         // 마디 번호(낱말 사이 쉼마다 하나씩)
+    this._playingSeg = -1;
     this._dropped = [];    // 버린 토막의 구절 번호(시험·점검용)
     this._played = [];     // 건 토막의 구절 번호(시험·점검용)
     this._stream = '';     // 최근 한국어 통역 글(되풀이를 알아채는 데 쓴다)
@@ -188,7 +190,7 @@ export class LiveDub {
       for (const part of (c.modelTurn && c.modelTurn.parts) || []) {
         if (part.inlineData && part.inlineData.data) this._play(fromBase64(part.inlineData.data));
       }
-      if (c.turnComplete || c.generationComplete) this._turnEnd = true;
+      if (c.turnComplete || c.generationComplete) { this._turnEnd = true; this._phrase++; this._seg++; } // 한 차례 말이 끝나면 새 구절로
     };
     ws.onerror = () => { /* onclose 에서 처리 */ };
     ws.onclose = (event) => {
@@ -261,10 +263,14 @@ export class LiveDub {
     this.got++; this.played += secs;
     if (ctx.state !== 'running') { this.stalls++; ctx.resume().catch(() => {}); } // 소리 장치가 멈춰 있으면 깨운다
     const quiet = Math.sqrt(sq / n) < 0.006;
-    // 구절 나누기: 0.25초 넘게 쉬었다가 다시 말이 시작되면 새 구절로 본다
+    // 구절 나누기: 0.25초 넘게 쉬었다가 다시 말이 시작되면 새 구절, 0.12초 넘게 쉬었으면 새 마디(낱말 사이)로 본다
     if (quiet) this._inQuiet += secs;
-    else { if (this._inQuiet >= 0.25) this._phrase++; this._inQuiet = 0; }
-    this._q.push({ buf, secs, quiet, phrase: this._phrase });
+    else {
+      if (this._inQuiet >= 0.25) this._phrase++;
+      if (this._inQuiet >= 0.12) this._seg++;
+      this._inQuiet = 0;
+    }
+    this._q.push({ buf, secs, quiet, phrase: this._phrase, seg: this._seg });
     this._qSecs += secs;
     this._pump();
   }
@@ -277,14 +283,19 @@ export class LiveDub {
     const now = ctx.currentTime;
     if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 줄이 비었으면 지금부터
     this.behind = Math.max(0, this._nextAt - now) + this._qSecs;
-    if (this.behind > 10 && this._q.length) {
-      const newest = this._q[this._q.length - 1].phrase;
+    // 10초 넘게 밀리면 아직 시작 안 한 '지난 구절'을 통째로 버린다. 지금 나오고 있는 구절은 끝까지 들려준다(말 중간에 끊지 않는다).
+    // 쉼 없이 빠르게 이어지는 대화라 버릴 구절이 없는데 15초 넘게 밀렸으면, 구절 대신 '마디'(낱말 사이 쉼) 단위로 버린다.
+    const dropOlder = (key, playing) => {
+      if (!this._q.length) return;
+      const newest = this._q[this._q.length - 1][key];
       const keep = [];
-      // 지금 나오고 있는 구절은 끝까지 들려준다(말 중간에 끊지 않는다)
-      for (const it of this._q) { if (it.phrase < newest && it.phrase !== this._playingPhrase) { this._qSecs -= it.secs; this.dropSec += it.secs; this._dropped.push(it.phrase); } else keep.push(it); }
+      for (const it of this._q) { if (it[key] < newest && it[key] !== playing) { this._qSecs -= it.secs; this.dropSec += it.secs; this._dropped.push(it); } else keep.push(it); }
       if (keep.length < this._q.length) { this._q = keep; this.flushes++; }
-    }
-    while (this._q.length && this._nextAt - now < 0.6) {
+    };
+    if (this.behind > 10) dropOlder('phrase', this._playingPhrase);
+    if (Math.max(0, this._nextAt - now) + this._qSecs > 15) dropOlder('seg', this._playingSeg);
+    // 1.5초 앞까지 걸어 둔다 — 화면이 잠깐 멈추거나 타이머가 늦어져도 말이 끊기지 않게
+    while (this._q.length && this._nextAt - now < 1.5) {
       const it = this._q.shift();
       this._qSecs -= it.secs;
       if (it.quiet) {
@@ -299,8 +310,8 @@ export class LiveDub {
       node._at = this._nextAt;
       node.start(this._nextAt);
       this._nextAt += it.secs;
-      this._playingPhrase = it.phrase;
-      this._played.push(it.phrase); if (this._played.length > 4000) this._played.splice(0, 2000); // (시험·점검용)
+      this._playingPhrase = it.phrase; this._playingSeg = it.seg;
+      this._played.push(it); if (this._played.length > 4000) this._played.splice(0, 2000); // (시험·점검용)
     }
     this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now + this._qSecs) * 1000 - 200);
   }
