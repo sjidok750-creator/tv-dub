@@ -274,3 +274,5 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border: 0; bord
 .opt.hide + .opt { border-top: 0; }
 
 .sheet .in { max-height: 90dvh; overflow-y: auto; }
+
+.note.bad { color: var(--coral); }

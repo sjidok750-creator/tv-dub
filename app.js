@@ -1,7 +1,7 @@
 // 화면과 흐름. 부품은 js/ 아래.
 import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
-import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
-import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey } from './js/subs.js';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, cleanKey } from './js/prep.js';
+import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
 import { Speaker } from './js/speaker.js';
@@ -18,7 +18,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 4';
+const VERSION = '12.19 · 5';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -38,13 +38,41 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) chec
 
 // ---------- 설정 서랍 ----------
 const sheet = $('sheet');
-$('openSet').onclick = () => { sheet.showModal(); $('sheetIn').focus(); };
+$('openSet').onclick = () => openSettings();
 $('closeSet').onclick = () => sheet.close();
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); }); // 바깥을 누르면 닫힘
+// 키는 적는 대로 저장하고, 잠깐 멈추면 맞는지 바로 확인해 알려 준다
+const say = (id, text, cls) => { const el = $(id); el.textContent = text; el.className = 'note' + (cls ? ' ' + cls : ''); };
+let keyTimer = 0, subTimer = 0, keySeq = 0, subSeq = 0;
+async function verifyKey() {
+  const k = getKey(), n = ++keySeq;
+  if (!k) return say('keyState', '');
+  if (/^wyzie-/i.test(k)) return say('keyState', '이것은 자막 키입니다. 아래 「자막 키」 칸에 넣고, 여기에는 구글 키를 넣어 주세요.', 'bad');
+  say('keyState', '구글 키를 확인하고 있습니다');
+  const r = await checkKey();
+  if (n !== keySeq) return;
+  if (r.ok) say('keyState', '구글 키가 맞습니다.', 'good');
+  else if (r.bad) say('keyState', '구글 키가 맞지 않습니다. AI Studio 에서 키를 다시 복사해 붙여 넣어 주세요.', 'bad');
+  else say('keyState', '확인하지 못했습니다. ' + r.why);
+}
+async function verifySubKey() {
+  const k = getSubKey(), n = ++subSeq;
+  if (!k) return say('subKeyState', '');
+  if (!/^wyzie-/i.test(k)) return say('subKeyState', '자막 키는 wyzie- 로 시작합니다. 구글 키라면 위 칸에 넣어 주세요.', 'bad');
+  say('subKeyState', '자막 키를 확인하고 있습니다');
+  const r = await checkSubKey();
+  if (n !== subSeq) return;
+  if (r.ok) say('subKeyState', '자막 키가 맞습니다.', 'good');
+  else if (r.bad) say('subKeyState', '자막 키가 맞지 않습니다. 다시 복사해 붙여 넣어 주세요.', 'bad');
+  else say('subKeyState', '');
+}
 $('key').value = getKey();
-$('key').addEventListener('change', () => setKey($('key').value));
+$('key').addEventListener('input', () => { setKey($('key').value); clearTimeout(keyTimer); keyTimer = setTimeout(verifyKey, 700); });
+$('key').addEventListener('change', () => { $('key').value = getKey(); });
 $('subKey').value = getSubKey();
-$('subKey').addEventListener('change', () => setSubKey($('subKey').value));
+$('subKey').addEventListener('input', () => { setSubKey($('subKey').value); clearTimeout(subTimer); subTimer = setTimeout(verifySubKey, 700); });
+$('subKey').addEventListener('change', () => { $('subKey').value = getSubKey(); });
+function openSettings(focusId) { sheet.showModal(); $(focusId || 'sheetIn').focus(); verifyKey(); verifySubKey(); }
 function setModel(v) {
   $('model').value = v;
   localStorage.setItem('tvdub.model', v);
@@ -151,7 +179,10 @@ $('photo').addEventListener('change', async () => {
     if (r.kind === 'youtube') selectTab('yt');
     msg.className = 'note good';
     msg.textContent = `${KIND[r.kind] || '영상'}${r.title ? ' 「' + r.title + '」' : ''}로 알아봤습니다.${pos} ${need}`;
-  } catch (e) { msg.textContent = '사진을 알아보지 못했습니다. ' + e.message; }
+  } catch (e) {
+    msg.textContent = e.badKey ? '사진을 알아보려면 구글 키가 맞아야 합니다. 설정을 열어 두었으니 키를 다시 붙여 넣어 주세요.' : '사진을 알아보지 못했습니다. ' + e.message;
+    if (e.badKey) openSettings('key');
+  }
 });
 
 // ---------- 사전작업 ----------
@@ -284,7 +315,8 @@ $('go').addEventListener('click', async () => {
   } catch (e) {
     st.fail(at);
     err.textContent = e.message;
-    if (e.openSet || e.needKey) { sheet.showModal(); $('subKey').focus(); }
+    if (e.badKey) openSettings('key');
+    else if (e.openSet || e.needKey) openSettings('subKey');
   } finally { $('go').disabled = false; }
 });
 

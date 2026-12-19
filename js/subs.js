@@ -7,7 +7,17 @@ const WYZIE = 'https://sub.wyzie.io';
 const WIKI = 'https://www.wikidata.org/w/api.php';
 
 export const getSubKey = () => localStorage.getItem('tvdub.subkey') || '';
-export const setSubKey = (k) => localStorage.setItem('tvdub.subkey', k.trim());
+export const setSubKey = (k) => localStorage.setItem('tvdub.subkey', String(k || '').replace(/[\s\u200B-\u200D\uFEFF"'`]/g, ''));
+
+/** 자막 키가 맞는지 본다(한도를 쓰지 않는 주소로). 반환 {ok} · {ok:false, bad:true} · {ok:null}(확인 못 함) */
+export async function checkSubKey() {
+  try {
+    const r = await fetch(`${wyzie()}/sources?${new URLSearchParams({ key: getSubKey() })}`);
+    if (r.ok) return { ok: true };
+    if (r.status === 401 || r.status === 403) return { ok: false, bad: true };
+    return { ok: null };
+  } catch { return { ok: null }; }
+}
 const wyzie = () => localStorage.getItem('tvdub.subapi') || WYZIE;
 const wiki = () => localStorage.getItem('tvdub.wikiapi') || WIKI;
 

@@ -6,7 +6,9 @@ const DEFAULT_API = 'https://generativelanguage.googleapis.com/v1beta/interactio
 export const MODEL = 'gemini-3.8-flash';
 
 export const getKey = () => localStorage.getItem('tvdub.key') || '';
-export const setKey = (k) => localStorage.setItem('tvdub.key', k.trim());
+// 붙여 넣을 때 딸려 온 빈칸·줄바꿈·안 보이는 글자를 뺀다
+export const cleanKey = (k) => String(k || '').replace(/[\s\u200B-\u200D\uFEFF"'`]/g, '');
+export const setKey = (k) => localStorage.setItem('tvdub.key', cleanKey(k));
 const apiUrl = () => localStorage.getItem('tvdub.api') || DEFAULT_API;
 
 const WHY = {
@@ -39,8 +41,9 @@ async function ask(body) {
     const eo = (e0 && e0.error) || e0 || {};
     const code = typeof eo.code === 'string' ? eo.code : (eo.status || '');
     const why = eo.message || raw.slice(0, 300) || '이유를 알려 주지 않았습니다';
-    const err = new Error(WHY[code] || `구글이 거절했습니다(${r.status}${code ? ' ' + code : ''}): ${why}`);
-    err.status = r.status; err.code = code;
+    const badKey = r.status === 401 || /api key not valid|api_key_invalid|invalid api key|api key expired/i.test(why + ' ' + raw);
+    const err = new Error(badKey ? '구글 키가 맞지 않습니다. 설정에서 구글 키를 다시 붙여 넣어 주세요.' : WHY[code] || `구글이 거절했습니다(${r.status}${code ? ' ' + code : ''}): ${why}`);
+    err.status = r.status; err.code = code; err.badKey = badKey;
     throw err;
   }
   if (!j) throw new Error('구글 답을 읽지 못했습니다.');
@@ -62,6 +65,12 @@ function parseLoose(text) {
   throw new Error('JSON 없음');
 }
 
+/** 구글 키가 맞는지 아주 짧게 물어 본다. 반환 {ok, why} */
+export async function checkKey() {
+  try { await ask({ input: 'Reply with the single word: ok' }); return { ok: true }; }
+  catch (e) { return { ok: false, bad: !!e.badKey, why: e.message }; }
+}
+
 async function askJson(body, schema) {
   let text;
   try {
@@ -71,8 +80,9 @@ async function askJson(body, schema) {
     // 답 형식 지정을 구글이 받아 주지 않을 때: 형식을 글로 일러 주고 다시 묻는다
     const hint = '\n\nAnswer with ONLY one JSON value, no markdown and no explanation, matching this JSON Schema:\n' + JSON.stringify(schema);
     const input = typeof body.input === 'string' ? body.input + hint : [...body.input, { type: 'text', text: hint }];
+    if (e.badKey) throw e; // 키가 틀린 것이면 다시 물어도 같다
     try { text = await ask({ ...body, input }); }
-    catch (e2) { e2.message += ' (형식 지정 없이 다시 물어도 같음 — 처음 거절: ' + e.message + ')'; throw e2; }
+    catch (e2) { if (!e2.badKey) e2.message += ' (형식 지정 없이 다시 물어도 같음 — 처음 거절: ' + e.message + ')'; throw e2; }
   }
   try { return parseLoose(text); }
   catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류): ' + String(text).slice(0, 120)); }
