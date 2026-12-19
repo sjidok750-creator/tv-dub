@@ -40,6 +40,56 @@ export function splitEpisode(text) {
   return { title: s, season: null, episode: null };
 }
 
+const MARKS = new RegExp('[' + String.fromCharCode(0x300) + '-' + String.fromCharCode(0x36f) + ']', 'g'); // 글자 위에 붙는 표시(é 의 ´ 등)
+const latin = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(MARKS, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+// IMDb 의 제목 찾기(사이트 검색창이 쓰는 주소). 글자를 읽을 권한을 주지 않는 곳이라 스크립트로 불러 답을 받는다.
+function imdbLoad(key) {
+  return new Promise((done) => {
+    if (typeof document === 'undefined' || !key) return done(null);
+    const cb = 'imdb$' + key;
+    const el = document.createElement('script');
+    let over = false;
+    const end = (list) => { if (over) return; over = true; clearTimeout(timer); window.removeEventListener('error', onErr, true); try { delete window[cb]; } catch { window[cb] = undefined; } el.remove(); done(list); };
+    // 다른 곳에서 온 스크립트의 오류는 파일 이름이 가려져 온다 — 불러오는 중에 난 스크립트 오류면 우리 것으로 본다
+    const onErr = (e) => { if (e.target === el || !e.target || e.target === window) end(null); };
+    const timer = setTimeout(() => end(null), 7000);
+    window.addEventListener('error', onErr, true);
+    window[cb] = (data) => end((data && data.d) || []);
+    el.src = `https://sg.media-imdb.com/suggests/${key[0]}/${key}.json`;
+    document.head.appendChild(el);
+  });
+}
+
+/** IMDb 목록에서 우리가 찾는 작품을 고른다. list = [{id, l(제목), qid(종류), y(해)}] */
+export function pickImdb(list, title, { series = false, year = null } = {}) {
+  const want = norm(title);
+  let best = null;
+  (list || []).forEach((x, order) => {
+    if (!x || !/^tt[0-9]+$/.test(x.id || '')) return;
+    const kind = String(x.qid || '');
+    const isSeries = /^tv(Series|MiniSeries)$/.test(kind), isFilm = /^(movie|tvMovie|video|short)$/.test(kind);
+    if (!isSeries && !isFilm) return; // 낱 에피소드·게임 등
+    let score = 10 - order;
+    if (series ? isSeries : isFilm) score += 12; else score -= 12;
+    if (norm(x.l) === want) score += 14;
+    else if (norm(x.l).startsWith(want) || want.startsWith(norm(x.l))) score += 3;
+    if (year && x.y && Math.abs(x.y - year) <= 1) score += 10;
+    else if (year && x.y) score -= 6;
+    if (!best || score > best.score) best = { imdb: x.id, label: x.l, year: x.y, score };
+  });
+  return best && best.score >= 15 ? best : null;
+}
+
+/** 로마자 제목으로 IMDb 번호를 찾는다. 반환 {imdb, label, year} 또는 null */
+export async function findImdbByTitle(title, opt = {}) {
+  const key = latin(title).slice(0, 60);
+  if (key.length < 2) return null;
+  let list = await imdbLoad(key);
+  if (!list) { const two = key.split('_').slice(0, 2).join('_'); if (two && two !== key) list = await imdbLoad(two); } // 긴 제목이 안 되면 앞 두 낱말로
+  return pickImdb(list, title, opt);
+}
+
 // 위키데이터에서 '무엇의 한 종류인가' — 시리즈류 / 영화류
 const SERIES = 'P31=Q5398426'; // 텔레비전 시리즈
 const FILMS = 'P31=Q11424';     // 영화
@@ -59,7 +109,7 @@ export async function findImdb(title, { series = false, year = null } = {}) {
     }
   };
   const found = await get({ action: 'query', list: 'search', srlimit: '15', srsearch: `${title} haswbstatement:P345 haswbstatement:${series ? SERIES : FILMS}` });
-  const ids = ((found.query && found.query.search) || []).map((x) => x.title).filter((t) => /^Qd+$/.test(t));
+  const ids = ((found.query && found.query.search) || []).map((x) => x.title).filter((t) => /^Q[0-9]+$/.test(t));
   if (!ids.length) return null;
   const ent = await get({ action: 'wbgetentities', ids: ids.join('|'), props: 'claims|labels|descriptions|aliases', languages: 'en|ko' });
   const want = norm(title);
@@ -68,7 +118,7 @@ export async function findImdb(title, { series = false, year = null } = {}) {
     const e = ent.entities && ent.entities[id];
     if (!e || !e.claims) return;
     const val = (p) => (e.claims[p] || []).map((c) => c.mainsnak && c.mainsnak.datavalue && c.mainsnak.datavalue.value).filter((v) => v != null);
-    const imdb = val('P345').find((v) => /^ttd+$/.test(v));
+    const imdb = val('P345').find((v) => /^tt[0-9]+$/.test(v));
     if (!imdb) return;
     const names = [];
     for (const l of ['en', 'ko']) {
@@ -78,7 +128,7 @@ export async function findImdb(title, { series = false, year = null } = {}) {
     const label = (e.labels && e.labels.en && e.labels.en.value) || names[0] || '';
     const desc = (e.descriptions && e.descriptions.en && e.descriptions.en.value) || '';
     const years = [...val('P580'), ...val('P577')].map((t) => t && t.time && +String(t.time).slice(1, 5)).filter(Boolean);
-    const dy = (desc.match(/(19|20)dd/) || [])[0];
+    const dy = (desc.match(/(19|20)[0-9][0-9]/) || [])[0];
     if (dy) years.push(+dy);
     let score = 15 - order; // 검색 순서
     if (names.some((n) => norm(n) === want)) score += 20;

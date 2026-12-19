@@ -1,7 +1,7 @@
 // 화면과 흐름. 부품은 js/ 아래.
 import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
 import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, onNotice } from './js/prep.js';
-import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js';
+import { fetchSubtitles, findImdb, findImdbByTitle, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
 import { Speaker } from './js/speaker.js';
@@ -18,7 +18,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 9';
+const VERSION = '12.19 · 10';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -241,28 +241,47 @@ async function autoSubtitles(title, st) {
   if (w && w.kind === 'youtube') { selectTab('yt'); throw new Error('유튜브 영상입니다. 유튜브 주소를 위 칸에 붙인 뒤 다시 눌러 주세요.'); }
   if (w && w.kind === 'broadcast') throw new Error('생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.');
   const parts = splitEpisode(title);
-  const name = (w && (w.original_title || w.title)) || parts.title;
+  const hasLatin = (t) => /[a-z]/i.test(t || '');
+  // 로마자 제목: 구글이 알려 준 영어 제목 → 원제 → 적어 준 이름
+  const names = [w && w.english_title, w && w.original_title, w && w.title, parts.title].filter(Boolean);
+  const latinName = names.find(hasLatin) || '';
   const season = w && w.season > 0 ? w.season : parts.season;
   const episode = w && w.episode > 0 ? w.episode : parts.episode;
   const series = (w && w.kind === 'series') || season != null;
   if (series && (season == null || episode == null)) throw new Error('시리즈는 몇 시즌 몇 화인지 알아야 합니다. 작품 이름 끝에 적어 주세요 (보기: 시즌 1 3화).');
   const lang = $('lang').value || (w && w.language ? w.language.slice(0, 2) : 'en');
-  const tryId = async (imdb) => {
-    const r = await fetchSubtitles({ imdb, season: series ? season : null, episode: series ? episode : null, lang, onStep: (t) => st.now(0, t) });
-    if (!sameWork(r.media, name, w && w.title, parts.title)) { const e = new Error('다른 작품의 자막이 왔습니다.'); e.wrongWork = true; throw e; }
-    return r;
-  };
-  let r = null, firstErr = null;
-  const guess = w && /^tt\d{6,10}$/.test(w.imdb_id || '') ? w.imdb_id : null;
-  if (guess) { st.now(0, '자막 찾는 중'); try { r = await tryId(guess); } catch (e) { if (e.needKey) throw e; firstErr = e; } }
-  if (!r) {
+  const year = w && w.year > 0 ? w.year : null;
+  const trail = []; // 어디까지 갔는지 — 실패하면 화면에 보여 준다
+
+  // 작품 번호 후보: ① IMDb 제목 찾기 ② 구글이 기억한 번호 ③ 위키데이터
+  const cands = [];
+  const add = (imdb, from, sure) => { if (imdb && !cands.some((c) => c.imdb === imdb)) cands.push({ imdb, from, sure }); };
+  if (latinName) {
     st.now(0, '작품 번호 찾는 중');
-    let hit = null;
-    try { hit = await findImdb(name, { series, year: w && w.year > 0 ? w.year : null }); } catch (e) { firstErr = firstErr || e; }
-    if (hit && hit.imdb !== guess) { try { r = await tryId(hit.imdb); } catch (e) { if (e.needKey) throw e; firstErr = firstErr || e; } }
+    const hit = await findImdbByTitle(latinName, { series, year }).catch(() => null);
+    if (hit) add(hit.imdb, 'IMDb', true); else trail.push(`IMDb 에서 「${latinName}」 못 찾음`);
+  } else trail.push('영어 제목을 모름');
+  if (w && /^tt\d{6,10}$/.test(w.imdb_id || '')) add(w.imdb_id, '구글', false);
+  if (!cands.some((c) => c.sure)) {
+    const hit = await findImdb(latinName || names[0], { series, year }).catch(() => null);
+    if (hit) add(hit.imdb, '위키데이터', true); else trail.push('위키데이터에서 못 찾음');
   }
-  if (!r) throw firstErr && !firstErr.wrongWork ? firstErr : new Error('이 작품의 자막을 찾지 못했습니다. 작품 이름을 원래 제목(영어)으로 고쳐 다시 해 보거나, 「자막 파일」로 직접 넣어 주세요.');
-  return r;
+  if (!cands.length) throw new Error(`작품을 정확히 찾지 못했습니다. 작품 이름을 영어 제목으로 적어 다시 해 주세요 (보기: 3 Body Problem 시즌 1 1화).\n(${trail.join(' → ')})`);
+
+  let lastErr = null;
+  for (const c of cands) {
+    st.now(0, '자막 찾는 중');
+    try {
+      const r = await fetchSubtitles({ imdb: c.imdb, season: series ? season : null, episode: series ? episode : null, lang, onStep: (t) => st.now(0, t) });
+      if (!c.sure && !sameWork(r.media, ...names)) { trail.push(`${c.imdb}(${c.from}) 은 다른 작품 「${r.media}」`); continue; }
+      return r;
+    } catch (e) {
+      if (e.needKey) throw e;
+      lastErr = e;
+      trail.push(`${c.imdb}(${c.from}): ${e.message}`);
+    }
+  }
+  throw new Error(`이 작품의 자막을 받지 못했습니다.\n(${trail.join(' → ')})`);
 }
 
 // 한국어 자막 후보 가운데 원어 자막 시각에 잘 맞는 것을 골라 그 시각으로 옮긴다. 맞는 것이 없으면 null

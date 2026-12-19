@@ -137,12 +137,12 @@ async function askJson(body, schema, opt) {
   catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류): ' + String(text).slice(0, 120)); }
 }
 
-const WORK_FIELDS = 'kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the title exactly as shown or as you recognise it. original_title: the official original-language title as listed on IMDb (e.g. "From", "Money Heist" -> "La casa de papel"); "" if unsure. year: first release year, -1 if unsure. season and episode: integers for a series episode, -1 if not shown or not a series. episode_label: season/episode as text for display, e.g. "시즌 1: 1화", else "". language: BCP-47 code of the language SPOKEN in the content (e.g. "en", "ja"). imdb_id: the IMDb id of the movie or of the SERIES (not the episode), like "tt0133093" - only if you are certain, otherwise "". channel: uploader/channel/network if known, else "".';
+const WORK_FIELDS = 'kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the title exactly as shown or as you recognise it. original_title: the official original-language title as listed on IMDb (e.g. "From", "Money Heist" -> "La casa de papel"); "" if unsure. english_title: the title IMDb shows in English, in Latin letters (e.g. "3 Body Problem" for 삼체, "Squid Game" for 오징어 게임, "Money Heist"); "" if unsure. year: first release year, -1 if unsure. season and episode: integers for a series episode, -1 if not shown or not a series. episode_label: season/episode as text for display, e.g. "시즌 1: 1화", else "". language: BCP-47 code of the language SPOKEN in the content (e.g. "en", "ja"). imdb_id: the IMDb id of the movie or of the SERIES (not the episode), like "tt0133093" - only if you are certain, otherwise "". channel: uploader/channel/network if known, else "".';
 const WORK_SCHEMA = {
   type: 'object',
   properties: {
     kind: { type: 'string', enum: ['youtube', 'movie', 'series', 'broadcast', 'unknown'] },
-    title: { type: 'string' }, original_title: { type: 'string' }, year: { type: 'number' },
+    title: { type: 'string' }, original_title: { type: 'string' }, english_title: { type: 'string' }, year: { type: 'number' },
     season: { type: 'number' }, episode: { type: 'number' }, episode_label: { type: 'string' },
     language: { type: 'string' }, imdb_id: { type: 'string' }, channel: { type: 'string' },
     position_seconds: { type: 'number' },
@@ -150,7 +150,7 @@ const WORK_SCHEMA = {
   required: ['kind', 'title', 'original_title', 'year', 'season', 'episode', 'language', 'imdb_id', 'position_seconds'],
 };
 
-const tidyWork = (w) => { for (const k of ['year', 'season', 'episode']) w[k] = Number.isFinite(+w[k]) ? Math.round(+w[k]) : -1; w.position_seconds = Number.isFinite(+w.position_seconds) ? +w.position_seconds : -1; for (const k of ['title', 'original_title', 'language', 'imdb_id', 'kind']) w[k] = String(w[k] ?? ''); return w; };
+const tidyWork = (w) => { for (const k of ['year', 'season', 'episode']) w[k] = Number.isFinite(+w[k]) ? Math.round(+w[k]) : -1; w.position_seconds = Number.isFinite(+w.position_seconds) ? +w.position_seconds : -1; for (const k of ['title', 'original_title', 'english_title', 'language', 'imdb_id', 'kind']) w[k] = String(w[k] ?? ''); return w; };
 
 /** 사진(TV·모니터 화면) → 작품 정보 {kind, title, original_title, year, season, episode, episode_label, language, imdb_id, position_seconds} */
 export async function identify(base64, mime) {
