@@ -8,6 +8,13 @@ export const MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash
 export const MODEL = MODELS[0];
 let prefer = 0; // 마지막으로 답을 준 모델부터 묻는다
 const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// 지금 무엇을 하고 있는지 화면에 알릴 곳(없어도 된다)
+let notice = null;
+export const onNotice = (fn) => { notice = fn; };
+const tell = (t) => { try { notice && notice(t); } catch { /* 화면 쪽 오류는 무시 */ } };
+// 한 번 물을 때 기다리는 한도(밀리초). 시험할 때만 tvdub.timeout 으로 줄인다.
+const limit = (ms) => +(localStorage.getItem('tvdub.timeout') || 0) || ms;
+let plain = false; // 생각 깊이 지정을 구글이 안 받아 주면 빼고 묻는다
 
 export const getKey = () => localStorage.getItem('tvdub.key') || '';
 // 붙여 넣을 때 딸려 온 빈칸·줄바꿈·안 보이는 글자를 뺀다
@@ -27,20 +34,24 @@ const WHY = {
   api_error: '구글 서버에 잠시 문제가 있습니다. 1~2분 뒤 다시 해 주세요.',
 };
 
-async function askOnce(body, model) {
+async function askOnce(body, model, ms) {
   const key = getKey();
   if (!key) throw new Error('구글 키가 없습니다. 설정에서 넣어 주세요.');
-  let r;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  let r, raw = '';
   try {
     r = await fetch(apiUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ model, store: false, ...body }),
+      signal: ctl.signal,
     });
+    raw = await r.text();
   } catch (e) {
+    if (ctl.signal.aborted) { const err = new Error(WHY.deadline_exceeded); err.status = 504; err.late = true; throw err; }
     throw new Error('구글에 닿지 못했습니다(인터넷 또는 브라우저 차단): ' + e.message);
-  }
-  const raw = await r.text().catch(() => '');
+  } finally { clearTimeout(timer); }
   let j = null;
   try { j = JSON.parse(raw); } catch { /* JSON 이 아닌 답 */ }
   if (!r.ok) {
@@ -72,46 +83,51 @@ function parseLoose(text) {
   throw new Error('JSON 없음');
 }
 
-// 붐비면(503 등) 잠깐 쉬었다 한 번 더 묻고, 그래도 안 되면 다음 모델로. 모델이 없다고 하면(404) 바로 다음 모델로.
-async function ask(body) {
+// 붐비면(503 등) 잠깐 쉬었다 한 번 더 묻고, 그래도 안 되거나 답이 늦으면 다음 모델로. 모델이 없다고 하면(404) 바로 다음 모델로.
+async function ask(body, { ms = 60000 } = {}) {
   let last = null;
+  const wait = limit(ms);
   for (let k = 0; k < MODELS.length; k++) {
     const model = MODELS[(prefer + k) % MODELS.length];
+    if (k > 0) tell('다른 모델로 다시 묻고 있습니다');
     for (let attempt = 0; attempt < 2; attempt++) {
+      const send = plain && body.generation_config ? (({ generation_config, ...rest }) => rest)(body) : body;
       try {
-        const text = await askOnce(body, model);
+        const text = await askOnce(send, model, wait);
         prefer = MODELS.indexOf(model);
         return text;
       } catch (e) {
         last = e;
-        const busy = [500, 503, 504].includes(e.status);
-        const gone = e.status === 404;
-        if (!busy && !gone) throw e;   // 키·한도·요청 잘못은 다시 물어도 같다
-        if (gone) break;               // 이 모델은 없다 — 다음 모델
-        if (attempt === 0) await pause(1500);
+        if (e.status === 400 && !e.badKey && send.generation_config) { plain = true; attempt--; continue; } // 생각 깊이 지정을 빼고 같은 모델에 다시
+        const busy = [500, 503].includes(e.status);
+        if (!busy && !e.late && e.status !== 404) throw e; // 키·한도·요청 잘못은 다시 물어도 같다
+        if (!busy) break;                                    // 답이 늦거나 없는 모델 — 다음 모델
+        if (attempt === 0) { tell('구글이 붐벼 다시 묻고 있습니다'); await pause(1500); }
       }
     }
   }
   throw last;
 }
 
+const QUICK = { thinking_level: 'low' }; // 작품 알아보기처럼 간단한 물음은 오래 생각하지 않게
+
 /** 구글 키가 맞는지 아주 짧게 물어 본다. 반환 {ok, why} */
 export async function checkKey() {
-  try { await ask({ input: 'Reply with the single word: ok' }); return { ok: true }; }
+  try { await ask({ input: 'Reply with the single word: ok', generation_config: QUICK }, { ms: 20000 }); return { ok: true }; }
   catch (e) { return { ok: false, bad: !!e.badKey, why: e.message }; }
 }
 
-async function askJson(body, schema) {
+async function askJson(body, schema, opt) {
   let text;
   try {
-    text = await ask({ ...body, response_format: { type: 'text', mime_type: 'application/json', schema } });
+    text = await ask({ ...body, response_format: { type: 'text', mime_type: 'application/json', schema } }, opt);
   } catch (e) {
     if (e.status !== 400) throw e;
     // 답 형식 지정을 구글이 받아 주지 않을 때: 형식을 글로 일러 주고 다시 묻는다
     const hint = '\n\nAnswer with ONLY one JSON value, no markdown and no explanation, matching this JSON Schema:\n' + JSON.stringify(schema);
     const input = typeof body.input === 'string' ? body.input + hint : [...body.input, { type: 'text', text: hint }];
     if (e.badKey) throw e; // 키가 틀린 것이면 다시 물어도 같다
-    try { text = await ask({ ...body, input }); }
+    try { text = await ask({ ...body, input }, opt); }
     catch (e2) { if (!e2.badKey) e2.message += ' (형식 지정 없이 다시 물어도 같음 — 처음 거절: ' + e.message + ')'; throw e2; }
   }
   try { return parseLoose(text); }
@@ -136,18 +152,20 @@ const tidyWork = (w) => { for (const k of ['year', 'season', 'episode']) w[k] = 
 /** 사진(TV·모니터 화면) → 작품 정보 {kind, title, original_title, year, season, episode, episode_label, language, imdb_id, position_seconds} */
 export async function identify(base64, mime) {
   return tidyWork(await askJson({
+    generation_config: QUICK,
     input: [
       { type: 'text', text: 'This photo shows a TV or monitor screen playing some video. Identify what is playing. ' + WORK_FIELDS + ' position_seconds: the current playback position in seconds if a progress bar or time code is visible, else -1. Do not guess a title you cannot support from the image; use "" instead.' },
       { type: 'image', data: base64, mime_type: mime },
     ],
-  }, WORK_SCHEMA));
+  }, WORK_SCHEMA, { ms: 25000 }));
 }
 
 /** 적어 준 이름(예: "프롬 시즌 1 1화") → 같은 꼴의 작품 정보 */
 export async function lookupWork(text) {
   return tidyWork(await askJson({
+    generation_config: QUICK,
     input: 'A person typed this to say which movie or TV episode they are about to watch: "' + String(text).replace(/"/g, "'") + '". Work out which title it is. ' + WORK_FIELDS + ' position_seconds: -1.',
-  }, WORK_SCHEMA));
+  }, WORK_SCHEMA, { ms: 25000 }));
 }
 
 const DUB_RULES = `Write Korean DUBBING lines: natural spoken Korean as a voice actor would say it, not a literal translation.
@@ -174,7 +192,7 @@ export async function translate(cues, { title = '', onProgress } = {}) {
     const out = await askJson({
       system_instruction: DUB_RULES,
       input: `Title: ${title || '(unknown)'}\nTranslate every item. "sec" is the time available for the line. Return one object per item with the same "i".\n${JSON.stringify(part)}`,
-    }, LINES_SCHEMA);
+    }, LINES_SCHEMA, { ms: 120000 });
     for (const o of out) { const i = Math.round(+o.i); if (i >= a && i < a + SIZE) ko[i] = String(o.ko || '').trim(); }
     onProgress && onProgress(Math.min(cues.length, a + SIZE), cues.length);
   }
@@ -214,7 +232,7 @@ export async function youtubeLines(url, { title = '', onProgress, maxMinutes = 1
           { type: 'video', uri, processing: { type: 'static', start_offset: `${from}s`, end_offset: `${from + SPAN}s`, fps: 0.2 } },
           { type: 'text', text: `Title: ${title || '(unknown)'}\nTranscribe every spoken line in this part of the video, in order, in the language spoken (verbatim, one short sentence or clause per item, at most about 12 words). "start" and "end" are seconds from the beginning of the WHOLE video (this part begins at ${from} s), to one decimal place, marking exactly when the words are spoken. "ko" is the Korean dubbing line for that item. Skip music and sound effects. If nobody speaks, return [].` },
         ],
-      }, YT_SCHEMA);
+      }, YT_SCHEMA, { ms: 300000 });
     } catch (e) {
       if (from > 0 && e.status === 400) break; // 영상 끝을 넘어섰다
       throw e;

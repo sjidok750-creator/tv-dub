@@ -1,6 +1,6 @@
 // 화면과 흐름. 부품은 js/ 아래.
 import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
-import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, cleanKey } from './js/prep.js';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, onNotice } from './js/prep.js';
 import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
@@ -18,7 +18,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 7';
+const VERSION = '12.19 · 8';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -175,7 +175,13 @@ $('photo').addEventListener('change', async () => {
   img.src = URL.createObjectURL(f); img.alt = '';
   $('photoThumb').replaceChildren(img);
   if (!getKey()) { msg.textContent = '사진으로 알아보려면 설정에 구글 키가 있어야 합니다. 없으면 작품 이름을 직접 적어 주세요.'; return; }
-  msg.textContent = '사진을 보고 있습니다';
+  // 몇 초째 무엇을 하고 있는지 보여 준다 — 멈춘 것처럼 보이지 않게
+  const t0 = Date.now();
+  let doing = '사진을 보고 있습니다';
+  const show = () => { msg.textContent = `${doing} · ${Math.round((Date.now() - t0) / 1000)}초`; };
+  const tick = setInterval(show, 1000);
+  onNotice((t) => { doing = t; show(); });
+  show();
   try {
     const small = await shrink(f);
     const r = await identify(small.data, small.mime);
@@ -193,7 +199,7 @@ $('photo').addEventListener('change', async () => {
   } catch (e) {
     msg.textContent = e.badKey ? '사진을 알아보려면 구글 키가 맞아야 합니다. 설정을 열어 두었으니 키를 다시 붙여 넣어 주세요.' : '사진을 알아보지 못했습니다. ' + e.message;
     if (e.badKey) openSettings('key');
-  }
+  } finally { clearInterval(tick); onNotice(null); }
 });
 
 // ---------- 사전작업 ----------
@@ -276,6 +282,7 @@ $('go').addEventListener('click', async () => {
   const st = steps(['대사 받기', '한국어 대사 만들기', '소리 알아듣기 준비', '저장']);
   let at = 0;
   $('go').disabled = true;
+  onNotice((t) => st.now(at, t));
   try {
     const title = $('title').value.trim();
     const fo = $('subOrig').files[0], fk = $('subKo').files[0];
@@ -328,7 +335,7 @@ $('go').addEventListener('click', async () => {
     err.textContent = e.message;
     if (e.badKey) openSettings('key');
     else if (e.openSet || e.needKey) openSettings('subKey');
-  } finally { $('go').disabled = false; }
+  } finally { $('go').disabled = false; onNotice(null); }
 });
 
 // ---------- 재생 ----------
