@@ -31,8 +31,9 @@ const WHY = [
 
 export class LiveDub {
   /** key = 구글 키, mic = 켜진 Mic, title = 보고 있는 작품(알면) */
-  constructor({ key, mic, title = '', mount = null }) {
+  constructor({ key, mic, title = '', mount = null, voice = '' }) {
     this.key = key; this.mic = mic; this.title = title;
+    this.voice = voice;    // 정해 둔 목소리 이름(비우면 말하는 사람의 목소리를 그때그때 따라 한다 — 오래 쓰면 흔들릴 수 있다)
     this.mount = mount;    // 작은 화면(영상 칸)을 보여 줄 자리
     this.onState = null;   // ('connecting' | 'listening' | 'speaking' | 'reconnecting')
     this.onText = null;    // ({ko, src})
@@ -134,6 +135,7 @@ export class LiveDub {
           outputAudioTranscription: {},
           generationConfig: {
             responseModalities: ['AUDIO'],
+            ...(this.voice ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice } } } } : {}),
             translationConfig: { targetLanguageCode: 'ko', echoTargetLanguage: false },
           },
         },
@@ -172,6 +174,12 @@ export class LiveDub {
       if (!this.running) return;
       this.ready = false; this.ws = null;
       const reason = String(event.reason || '');
+      // 정해 둔 목소리를 서버가 받아 주지 않으면, 목소리 지정 없이 다시 잇는다
+      if (this.voice && !this.got && /voice|invalid.argument|speech.?config/i.test(reason) && !/api key/i.test(reason)) {
+        this.voice = ''; this.voiceRefused = true;
+        setTimeout(() => this._connect(), 300);
+        return;
+      }
       const hit = WHY.find(([re]) => re.test(reason));
       if (hit) { this._fail(hit[1], hit[2]); return; }
       if (this._retry >= 5) { this._fail(`통역 서버와 연결이 자꾸 끊깁니다(${event.code}${reason ? ' ' + reason : ''}). 잠시 뒤 다시 해 주세요.`); return; }
