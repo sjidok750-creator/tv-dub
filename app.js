@@ -19,14 +19,16 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 15';
+const VERSION = '12.19 · 16';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
 // 반환: 'same'(지금이 최신) · 'new'(새 판이 있음) · 'offline'(확인 못 함)
+let latest = ''; // 서버에 올라와 있는 판
 async function latestVersion() {
   try {
     const { v } = await (await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    latest = v || VERSION;
     return !v || v === VERSION ? 'same' : 'new';
   } catch { return 'offline'; }
 }
@@ -51,10 +53,9 @@ async function hintUpdate() {
   if (state.engine || state.busy) return; // 통역 중이거나 준비 중에는 건드리지 않는다
   const r = await latestVersion();
   if (r !== 'new') { $('newVer').classList.add('hide'); return; }
-  // 새 판은 스스로 받는다 — 하루에 한 번까지만(혹시 받아도 그대로면 되풀이하지 않고 띠만 보여 준다)
-  const today = new Date().toDateString();
-  if (localStorage.getItem('tvdub.autoUpdate') !== today && !state.engine && !state.busy) {
-    localStorage.setItem('tvdub.autoUpdate', today);
+  // 새 판은 스스로 받는다 — 같은 판을 두 번 받으려 들지는 않는다(받아도 그대로면 되풀이하지 않고 띠만 보여 준다)
+  if (localStorage.getItem('tvdub.autoUpdate') !== latest && !state.engine && !state.busy) {
+    localStorage.setItem('tvdub.autoUpdate', latest);
     takeUpdate();
     return;
   }
@@ -467,10 +468,16 @@ async function start(auto) {
       state.viz.setState(s.state);
       $('clock').textContent = s.media != null ? fmt(s.media) : '';
       if (s.state === 'locked' && !s.tentative) $('playMsg').textContent = '';
+      // 30초 넘게 들었는데도 위치를 못 잡았으면, 왜 그런지 화면에 알린다
+      if (s.state === 'search' && s.heardSec > 30 && !waiting) {
+        $('playMsg').textContent = s.level < 0.0006 && !engine.stats.heardAll ? 'TV 소리가 마이크에 거의 들어오지 않습니다. 휴대폰을 TV 스피커 가까이에 두세요.'
+          : !engine.stats.heardAll ? '소리는 들리지만 말소리를 알아듣지 못하고 있습니다. 휴대폰을 TV 스피커 가까이에 두세요.'
+          : '말소리는 들리지만 준비한 대사와 맞는 곳을 찾지 못했습니다. 다른 영상이 아닌지 봐 주세요.';
+      }
       // 마이크 소리가 끊겼으면 한 번은 스스로 다시 켠다
       if (s.micDead && !state.micRetry) { state.micRetry = true; stop(); start(true); return; }
       if (s.micDead) errEl.textContent = '마이크 소리가 들어오지 않습니다. 「그만」을 눌렀다가 「시작」을 다시 눌러 주세요.';
-      $('diag').textContent = `소리 ${Math.round(s.heardSec)}초 · 크기 ${(s.level * 1000).toFixed(1)} · 알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard} · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started}${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
+      $('diag').textContent = `소리 ${Math.round(s.heardSec)}초 · 크기 ${(s.level * 1000).toFixed(1)} · 알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard}(모두 ${engine.stats.heardAll || 0}) · 맞은 낱말 ${engine.stats.matched} · 띄운 줄 ${sp.log.length} · 소리 난 줄 ${sp.started}${sp.lastError ? ' · 목소리 오류 ' + sp.lastError : ''}${engine.error ? ' · 오류 ' + engine.error : ''}`;
     };
     engine.start();
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }

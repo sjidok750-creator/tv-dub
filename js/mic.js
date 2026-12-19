@@ -23,7 +23,7 @@ export class Mic {
     this.lastAt = 0;         // 마지막 토막이 온 때(performance.now)
     this.onLevel = null;     // (rms, 끝 시각)
     this._acc = 0; this._accN = 0;
-    this._frac = 0; this._prev = 0;
+    this._sum = 0; this._cnt = 0; this._pos = 0;
   }
 
   async start() {
@@ -31,16 +31,10 @@ export class Mic {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
     });
     const AC = window.AudioContext || window.webkitAudioContext;
-    // 16 kHz 로 바로 받기를 먼저 해 보고, 안 되는 브라우저는 기본 속도로 받아 여기서 낮춘다
-    let src;
-    try {
-      this.ctx = new AC({ sampleRate: SR });
-      src = this.ctx.createMediaStreamSource(this.stream);
-    } catch {
-      try { this.ctx && this.ctx.close(); } catch { /* 닫을 것이 없음 */ }
-      this.ctx = new AC();
-      src = this.ctx.createMediaStreamSource(this.stream);
-    }
+    // 소리 장치의 속도를 바꾸라고 요구하지 않는다 — 기기 기본 속도(보통 48 kHz)로 받아 여기서 16 kHz 로 낮춘다.
+    // (아이폰은 16 kHz 로 맞춘 장치에 마이크를 물리면 소리가 비거나 깨져 들어올 수 있다.)
+    this.ctx = new AC();
+    const src = this.ctx.createMediaStreamSource(this.stream);
     // 기기가 '화면을 눌러야 소리 장치를 켠다'고 버티면 한없이 기다리지 않는다
     await Promise.race([this.ctx.resume(), new Promise((ok) => setTimeout(ok, 1500))]);
     if (this.ctx.state !== 'running') { this.stop(); const e = new Error('소리 장치를 켜려면 화면을 한 번 눌러야 합니다.'); e.needTap = true; throw e; }
@@ -78,15 +72,16 @@ export class Mic {
   _push(f) {
     this.lastAt = performance.now();
     if (this.step === 1) { for (let i = 0; i < f.length; i++) this._write(f[i]); return; }
-    // 선형 보간으로 16 kHz 로 낮춘다
-    let pos = this._frac;
-    while (pos < f.length) {
-      const i = Math.floor(pos), a = i > 0 ? f[i - 1] : this._prev, b = f[i];
-      this._write(a + (b - a) * (pos - i));
-      pos += this.step;
+    // 16 kHz 로 낮춘다: 표본 하나가 될 구간(48 kHz 면 3개)의 평균을 쓴다 — 높은 소리가 접혀 들어오지 않게
+    for (let i = 0; i < f.length; i++) {
+      this._sum += f[i]; this._cnt++;
+      this._pos += 1;
+      if (this._pos >= this.step) {
+        this._pos -= this.step;
+        this._write(this._sum / this._cnt);
+        this._sum = 0; this._cnt = 0;
+      }
     }
-    this._frac = pos - f.length;
-    this._prev = f[f.length - 1];
   }
 
   /** 지금 시각(초) — 소리 기준 */

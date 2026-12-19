@@ -72,6 +72,7 @@ export class Engine {
     const base = got.end - WIN;
     const heard = timedTokens(res.chunks, base, WIN);
     this.stats.heard = heard.length;
+    this.stats.heardAll = (this.stats.heardAll || 0) + heard.length; // 지금까지 들은 낱말
     const t = this.tracker;
     const center = t.delta != null && t.state === 'locked' ? got.end - WIN / 2 - t.delta : null;
     let r = center != null ? locate(this.index, heard, { center, radius: NEAR }) : null;
