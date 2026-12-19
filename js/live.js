@@ -128,6 +128,9 @@ export class LiveDub {
       const c = msg.serverContent;
       if (!c) return;
       if (c.inputTranscription && c.inputTranscription.text) this._text('src', c.inputTranscription.text);
+      // 모델이 알아챈 말의 언어(어떤 언어든 스스로 알아채 한국어로 옮긴다)
+      const code = c.inputTranscription && c.inputTranscription.languageCode;
+      if (code && code !== this.lang) { this.lang = code; this.onLang && this.onLang(code); }
       if (c.outputTranscription && c.outputTranscription.text) this._text('ko', c.outputTranscription.text);
       for (const part of (c.modelTurn && c.modelTurn.parts) || []) {
         if (part.inlineData && part.inlineData.data) this._play(fromBase64(part.inlineData.data));

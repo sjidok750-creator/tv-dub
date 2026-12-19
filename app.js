@@ -20,7 +20,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 20';
+const VERSION = '12.19 · 21';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -405,6 +405,7 @@ function openPack(pack) {
   if (!pack) return;
   state.mode = 'pack';
   $('play').classList.remove('live');
+  $('langTag').textContent = '';
   state.pack = pack;
   $('pTitle').textContent = pack.title;
   $('ko').textContent = ''; $('orig').textContent = '';
@@ -528,6 +529,7 @@ function openLive() {
   state.mode = 'live';
   $('play').classList.add('live');
   $('pTitle').textContent = '바로 통역';
+  $('langTag').textContent = '';
   $('ko').textContent = ''; $('orig').textContent = '';
   $('playErr').textContent = ''; $('playMsg').textContent = '';
   $('clock').textContent = '';
@@ -561,6 +563,12 @@ async function startLive(auto) {
       setPill(text, cls);
       state.viz.setState(s === 'speaking' || s === 'listening' ? 'locked' : 'search');
       if (s === 'listening' || s === 'speaking') $('playMsg').textContent = live.got ? '' : '영상을 트세요. 말이 들리면 곧바로 통역합니다.';
+    };
+    live.onLang = (code) => {
+      // 알아챈 언어를 한국어 이름으로 보여 준다(예: 일본어 → 한국어)
+      let name = code;
+      try { name = new Intl.DisplayNames(['ko'], { type: 'language' }).of(code.split('-')[0]) || code; } catch { /* 이름을 모르는 기기 */ }
+      $('langTag').textContent = /^ko/i.test(code) ? '' : `${name} → 한국어`;
     };
     live.onText = ({ ko, src }) => {
       const el = $('ko');
