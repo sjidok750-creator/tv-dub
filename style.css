@@ -156,17 +156,18 @@ a { color: var(--amber); text-underline-offset: 3px; }
 .cta:disabled { filter: saturate(.3) brightness(.7); cursor: default; }
 .cta svg.i { width: 20px; height: 20px; stroke-width: 2.2; }
 
-/* 사전작업 진행 */
-.steps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
+/* 사전작업 진행 — 누르는 것이 아니라 보여 주기만 하는 줄 */
+.steps { list-style: none; margin: 16px 0 0; padding: 14px 16px; display: grid; gap: 11px; border-radius: 16px; background: rgba(0, 0, 0, .28); border: 1px solid var(--hair); pointer-events: none; }
 .steps:empty { display: none; }
-.steps li { display: flex; align-items: center; gap: 12px; font-size: 14.5px; color: var(--ink-3); }
-.steps li::before { content: ""; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--hair-2); flex: none; }
-.steps li.now { color: var(--ink); }
-.steps li.now::before { border-color: var(--amber); border-top-color: transparent; animation: spin .8s linear infinite; }
+.steps::before { content: "진행 상황"; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: .02em; }
+.steps li { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-3); }
+.steps li::before { content: ""; width: 6px; height: 6px; margin: 0 5px; border-radius: 50%; background: var(--hair-2); flex: none; }
+.steps li.now { color: var(--ink); font-weight: 600; }
+.steps li.now::before { width: 14px; height: 14px; margin: 0 1px; background: none; border: 2px solid var(--amber); border-top-color: transparent; animation: spin .8s linear infinite; }
 .steps li.done { color: var(--ink-2); }
-.steps li.done::before { border: 0; background: var(--mint) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none' stroke='%230a0b0f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5.5 10.5 3 3 6-7'/%3E%3C/svg%3E") center/20px; }
-.steps li.fail { color: var(--coral); } .steps li.fail::before { border-color: var(--coral); }
-.steps li em { font-style: normal; color: var(--ink-3); margin-left: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+.steps li.done::before { width: 16px; height: 16px; margin: 0; background: var(--mint) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%230a0b0f' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.2 8.4 2.5 2.5 5-5.6'/%3E%3C/svg%3E") center/16px; }
+.steps li.fail { color: var(--coral); } .steps li.fail::before { background: var(--coral); }
+.steps li em { font-style: normal; font-weight: 400; color: var(--ink-3); margin-left: auto; font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- 내 작품 ---------- */
@@ -271,3 +272,5 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border: 0; bord
 @media (max-width: 360px) { .hero h1 { font-size: 33px; } #ko { font-size: 24px; } .dock { gap: 16px; } }
 
 .opt.hide + .opt { border-top: 0; }
+
+.sheet .in { max-height: 90dvh; overflow-y: auto; }

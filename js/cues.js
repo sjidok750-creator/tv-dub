@@ -86,6 +86,61 @@ export function sayTime(ko) {
   return syl / 6 + stops * 0.15 + 0.1;
 }
 
+/** 한국어 자막 한 줄을 말하기 좋게: 소리 설명·노래·대화 줄표를 뺀다. 말할 것이 없으면 '' */
+export function speakable(text) {
+  return String(text)
+    .replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|♪[^♪]*♪?|[♪♫♬]/g, ' ')
+    .replace(/(^|\s)[-–—]\s*/g, '$1')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** 원어 자막 한 줄에서 위치 대조에 방해되는 것(소리 설명, "JADE:" 같은 말하는 이 표시)을 뺀다 */
+export function plainOrig(text) {
+  return String(text)
+    .replace(/\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪?|[♪♫♬]/g, ' ')
+    .replace(/(^|\s)[-–—]?\s*[A-Z][A-Z0-9 .'-]{1,24}:\s/g, '$1')
+    .replace(/\s+/g, ' ').trim();
+}
+
+function overlap(a, b, scale, off) { // 두 자막이 같은 때에 떠 있는 시간의 합(초)
+  let i = 0, j = 0, sum = 0;
+  while (i < a.length && j < b.length) {
+    const bs = b[j].start * scale + off, be = b[j].end * scale + off;
+    const lo = Math.max(a[i].start, bs), hi = Math.min(a[i].end, be);
+    if (hi > lo) sum += hi - lo;
+    if (a[i].end < be) i++; else j++;
+  }
+  return sum;
+}
+
+/**
+ * 다른 판본에서 온 자막(other)을 기준 자막(ref)의 시각에 맞춘다 — 밀림(초)과 빠르기 비를 찾는다.
+ * 대사가 떠 있는 때가 가장 많이 겹치는 자리를 고른다.
+ * 반환 {offset, scale, score}  score = other 대사 시간 가운데 ref 대사와 겹친 비율(0~1), base = 아무 데나 놓았을 때의 비율
+ */
+export function alignTo(ref, other) {
+  const dur = other.reduce((s, c) => s + (c.end - c.start), 0) || 1;
+  const SCALES = [1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24];
+  let best = { offset: 0, scale: 1, score: -1 };
+  const all = [];
+  for (const scale of SCALES) {
+    for (let off = -150; off <= 150; off += 0.5) {
+      const sc = overlap(ref, other, scale, off) / (dur * scale);
+      if (scale === 1) all.push(sc);
+      if (sc > best.score) best = { offset: off, scale, score: sc };
+    }
+  }
+  for (let off = best.offset - 0.5; off <= best.offset + 0.5; off += 0.05) { // 잘게 다시
+    const sc = overlap(ref, other, best.scale, off) / (dur * best.scale);
+    if (sc > best.score) best = { offset: +off.toFixed(2), scale: best.scale, score: sc };
+  }
+  all.sort((x, y) => x - y);
+  return { ...best, base: all[all.length >> 1] };
+}
+
+/** alignTo 결과로 other 를 옮긴다 */
+export const shiftCues = (cues, { offset, scale }) => cues.map((c) => ({ ...c, start: c.start * scale + offset, end: c.end * scale + offset }));
+
 // ---- 저장 ----
 const KEY = 'tvdub.pack.';
 export function savePack(pack) {

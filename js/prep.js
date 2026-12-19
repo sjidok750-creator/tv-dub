@@ -52,22 +52,34 @@ async function askJson(body, schema) {
   catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류).'); }
 }
 
-/** 사진(TV·모니터 화면) → {kind, title, episode, language, position_seconds, need} */
+const WORK_FIELDS = 'kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the title exactly as shown or as you recognise it. original_title: the official original-language title as listed on IMDb (e.g. "From", "Money Heist" -> "La casa de papel"); "" if unsure. year: first release year, -1 if unsure. season and episode: integers for a series episode, -1 if not shown or not a series. episode_label: season/episode as text for display, e.g. "시즌 1: 1화", else "". language: BCP-47 code of the language SPOKEN in the content (e.g. "en", "ja"). imdb_id: the IMDb id of the movie or of the SERIES (not the episode), like "tt0133093" - only if you are certain, otherwise "". channel: uploader/channel/network if known, else "".';
+const WORK_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: ['youtube', 'movie', 'series', 'broadcast', 'unknown'] },
+    title: { type: 'string' }, original_title: { type: 'string' }, year: { type: 'integer' },
+    season: { type: 'integer' }, episode: { type: 'integer' }, episode_label: { type: 'string' },
+    language: { type: 'string' }, imdb_id: { type: 'string' }, channel: { type: 'string' },
+    position_seconds: { type: 'number' },
+  },
+  required: ['kind', 'title', 'original_title', 'year', 'season', 'episode', 'language', 'imdb_id', 'position_seconds'],
+};
+
+/** 사진(TV·모니터 화면) → 작품 정보 {kind, title, original_title, year, season, episode, episode_label, language, imdb_id, position_seconds} */
 export async function identify(base64, mime) {
   return askJson({
     input: [
-      { type: 'text', text: 'This photo shows a TV or monitor screen playing some video. Identify what is playing. kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the exact title as shown or as you recognise it (keep the original language). episode: season/episode if visible, else "". language: BCP-47 code of the language being SPOKEN in the content (e.g. "en", "ja"). position_seconds: the current playback position in seconds if a progress bar or time code is visible, else -1. channel: uploader/channel/network name if visible, else "". Do not guess a title you cannot support from the image; use "" instead.' },
+      { type: 'text', text: 'This photo shows a TV or monitor screen playing some video. Identify what is playing. ' + WORK_FIELDS + ' position_seconds: the current playback position in seconds if a progress bar or time code is visible, else -1. Do not guess a title you cannot support from the image; use "" instead.' },
       { type: 'image', data: base64, mime_type: mime },
     ],
-  }, {
-    type: 'object',
-    properties: {
-      kind: { type: 'string', enum: ['youtube', 'movie', 'series', 'broadcast', 'unknown'] },
-      title: { type: 'string' }, episode: { type: 'string' }, channel: { type: 'string' },
-      language: { type: 'string' }, position_seconds: { type: 'number' },
-    },
-    required: ['kind', 'title', 'language', 'position_seconds'],
-  });
+  }, WORK_SCHEMA);
+}
+
+/** 적어 준 이름(예: "프롬 시즌 1 1화") → 같은 꼴의 작품 정보 */
+export async function lookupWork(text) {
+  return askJson({
+    input: 'A person typed this to say which movie or TV episode they are about to watch: "' + String(text).replace(/"/g, "'") + '". Work out which title it is. ' + WORK_FIELDS + ' position_seconds: -1.',
+  }, WORK_SCHEMA);
 }
 
 const DUB_RULES = `Write Korean DUBBING lines: natural spoken Korean as a voice actor would say it, not a literal translation.

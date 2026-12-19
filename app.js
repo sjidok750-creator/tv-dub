@@ -1,6 +1,7 @@
 // 화면과 흐름. 부품은 js/ 아래.
-import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId } from './js/cues.js';
-import { identify, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
+import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
+import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
 import { Speaker } from './js/speaker.js';
@@ -21,6 +22,8 @@ $('closeSet').onclick = () => sheet.close();
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); }); // 바깥을 누르면 닫힘
 $('key').value = getKey();
 $('key').addEventListener('change', () => setKey($('key').value));
+$('subKey').value = getSubKey();
+$('subKey').addEventListener('change', () => setSubKey($('subKey').value));
 function setModel(v) {
   $('model').value = v;
   localStorage.setItem('tvdub.model', v);
@@ -31,12 +34,11 @@ setModel(localStorage.getItem('tvdub.model') || 'sturdy');
 for (const b of $('modelSeg').children) b.onclick = () => setModel(b.dataset.v);
 
 // ---------- 고르는 칸 ----------
-for (const t of document.querySelectorAll('.tile')) {
-  t.onclick = () => {
-    for (const o of document.querySelectorAll('.tile')) o.setAttribute('aria-selected', String(o === t));
-    for (const p of document.querySelectorAll('.panel')) p.classList.toggle('hide', p.dataset.panel !== t.dataset.tab);
-  };
+function selectTab(name) {
+  for (const o of document.querySelectorAll('.tile')) o.setAttribute('aria-selected', String(o.dataset.tab === name));
+  for (const p of document.querySelectorAll('.panel')) p.classList.toggle('hide', p.dataset.panel !== name);
 }
+for (const t of document.querySelectorAll('.tile')) t.onclick = () => selectTab(t.dataset.tab);
 for (const [id, nameId] of [['subOrig', 'subOrigName'], ['subKo', 'subKoName']]) {
   const input = $(id), label = document.querySelector(`label[for=${id}]`), first = $(nameId).textContent;
   input.addEventListener('change', () => {
@@ -118,12 +120,14 @@ $('photo').addEventListener('change', async () => {
     const small = await shrink(f);
     const r = await identify(small.data, small.mime);
     state.photo = r;
-    if (r.title && !$('title').value) $('title').value = r.title + (r.episode ? ' ' + r.episode : '');
+    const ep = r.episode_label || (r.season > 0 && r.episode > 0 ? `시즌 ${r.season} ${r.episode}화` : '');
+    if (r.title) $('title').value = r.title + (ep ? ' ' + ep : '');
     if (r.language) { const code = r.language.slice(0, 2).toLowerCase(); if ([...$('lang').options].some((o) => o.value === code)) $('lang').value = code; }
     const pos = r.position_seconds >= 0 ? ` 지금 ${fmt(r.position_seconds)} 근처입니다.` : '';
-    const need = r.kind === 'youtube' ? '「유튜브 링크」에 주소를 붙여 주세요.'
+    const need = r.kind === 'youtube' ? '유튜브 주소를 아래 칸에 붙인 뒤 「준비 시작」을 눌러 주세요.'
       : r.kind === 'broadcast' ? '생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.'
-      : '「자막 파일」에 원어 자막을 넣어 주세요.';
+      : '이제 「준비 시작」을 누르면 자막을 찾아 준비합니다.';
+    if (r.kind === 'youtube') selectTab('yt');
     msg.className = 'note good';
     msg.textContent = `${KIND[r.kind] || '영상'}${r.title ? ' 「' + r.title + '」' : ''}로 알아봤습니다.${pos} ${need}`;
   } catch (e) { msg.textContent = '사진을 알아보지 못했습니다. ' + e.message; }
@@ -156,6 +160,53 @@ async function ensureAsr(onProgress) {
 }
 const mb = (a, b) => `${(a / 1048576).toFixed(0)} / ${(b / 1048576).toFixed(0)} MB`;
 
+// 사진·이름으로 작품을 알아내고, 원어 자막과 한국어 자막을 받아 온다
+async function autoSubtitles(title, st) {
+  if (!getSubKey()) {
+    const e = new Error('영화·시리즈 자막을 자동으로 받으려면 자막 키가 한 번 필요합니다. 설정을 열어 두었으니, 안내대로 무료 키를 받아 넣고 「준비 시작」을 다시 눌러 주세요.');
+    e.openSet = true; throw e;
+  }
+  // 작품 정보: 사진에서 알아낸 것이 지금 이름과 같은 작품이면 그대로, 아니면 이름으로 다시 알아본다
+  let w = state.photo && state.photo.title && title.startsWith(state.photo.title) ? state.photo : null;
+  if (!w && getKey()) { st.now(0, '작품 알아보는 중'); try { w = await lookupWork(title); } catch { /* 이름만으로 찾는다 */ } }
+  if (w && w.kind === 'youtube') { selectTab('yt'); throw new Error('유튜브 영상입니다. 유튜브 주소를 위 칸에 붙인 뒤 다시 눌러 주세요.'); }
+  if (w && w.kind === 'broadcast') throw new Error('생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.');
+  const parts = splitEpisode(title);
+  const name = (w && (w.original_title || w.title)) || parts.title;
+  const season = w && w.season > 0 ? w.season : parts.season;
+  const episode = w && w.episode > 0 ? w.episode : parts.episode;
+  const series = (w && w.kind === 'series') || season != null;
+  if (series && (season == null || episode == null)) throw new Error('시리즈는 몇 시즌 몇 화인지 알아야 합니다. 작품 이름 끝에 적어 주세요 (보기: 시즌 1 3화).');
+  const lang = $('lang').value || (w && w.language ? w.language.slice(0, 2) : 'en');
+  const tryId = async (imdb) => {
+    const r = await fetchSubtitles({ imdb, season: series ? season : null, episode: series ? episode : null, lang, onStep: (t) => st.now(0, t) });
+    if (!sameWork(r.media, name, w && w.title, parts.title)) { const e = new Error('다른 작품의 자막이 왔습니다.'); e.wrongWork = true; throw e; }
+    return r;
+  };
+  let r = null, firstErr = null;
+  const guess = w && /^tt\d{6,10}$/.test(w.imdb_id || '') ? w.imdb_id : null;
+  if (guess) { st.now(0, '자막 찾는 중'); try { r = await tryId(guess); } catch (e) { if (e.needKey) throw e; firstErr = e; } }
+  if (!r) {
+    st.now(0, '작품 번호 찾는 중');
+    let hit = null;
+    try { hit = await findImdb(name, { series, year: w && w.year > 0 ? w.year : null }); } catch (e) { firstErr = firstErr || e; }
+    if (hit && hit.imdb !== guess) { try { r = await tryId(hit.imdb); } catch (e) { if (e.needKey) throw e; firstErr = firstErr || e; } }
+  }
+  if (!r) throw firstErr && !firstErr.wrongWork ? firstErr : new Error('이 작품의 자막을 찾지 못했습니다. 작품 이름을 원래 제목(영어)으로 고쳐 다시 해 보거나, 「자막 파일」로 직접 넣어 주세요.');
+  return r;
+}
+
+// 한국어 자막 후보 가운데 원어 자막 시각에 잘 맞는 것을 골라 그 시각으로 옮긴다. 맞는 것이 없으면 null
+function fitKorean(sync, cands) {
+  let best = null;
+  for (const ko of cands) {
+    const a = alignTo(sync, ko);
+    if (a.score >= 0.6 && a.score - a.base >= 0.15 && (!best || a.score > best.a.score)) best = { ko, a };
+  }
+  if (!best) return null;
+  return shiftCues(best.ko, best.a).map((c) => ({ start: c.start, end: c.end, ko: speakable(c.text) })).filter((c) => c.ko);
+}
+
 $('go').addEventListener('click', async () => {
   const err = $('prepErr');
   err.textContent = '';
@@ -173,10 +224,10 @@ $('go').addEventListener('click', async () => {
       const sets = parseSubtitle(await readText(fo), fo.name);
       const orig = sets.find((s) => !s.korean);
       if (!orig) throw new Error('이 파일은 한국어 자막뿐입니다. 위치를 맞추려면 원어(작품에서 말하는 언어) 자막이 필요합니다.');
-      sync = orig.cues;
+      sync = orig.cues.map((c) => ({ ...c, text: plainOrig(c.text) })).filter((c) => c.text);
       let koSet = sets.find((s) => s.korean);
       if (fk) koSet = parseSubtitle(await readText(fk), fk.name).find((s) => s.korean) || koSet;
-      if (koSet) speak = koSet.cues.map((c) => ({ start: c.start, end: c.end, ko: c.text }));
+      if (koSet) speak = koSet.cues.map((c) => ({ start: c.start, end: c.end, ko: speakable(c.text) })).filter((c) => c.ko);
       st.done(0, `원어 ${sync.length}줄${koSet ? ' · 한국어 ' + speak.length + '줄' : ''}`);
     } else if (yt) {
       if (!youtubeId(yt)) throw new Error('유튜브 주소를 알아보지 못했습니다.');
@@ -184,15 +235,20 @@ $('go').addEventListener('click', async () => {
       sync = r.sync; speak = r.speak;
       st.done(0, `${sync.length}줄`);
     } else {
-      throw new Error('유튜브 주소나 원어 자막 파일 중 하나가 필요합니다.');
+      if (!title) throw new Error('먼저 화면을 찍거나 작품 이름을 적어 주세요.');
+      const r = await autoSubtitles(title, st);
+      sync = r.orig.map((c) => ({ ...c, text: plainOrig(c.text) })).filter((c) => c.text);
+      speak = fitKorean(sync, r.koCands);
+      st.done(0, `대사 ${sync.length}줄${speak ? ' · 한국어 자막 찾음' : ''}`);
     }
 
     at = 1; st.now(1);
     if (!speak) {
+      if (!getKey()) throw new Error('한국어 자막을 찾지 못해 번역이 필요한데, 구글 키가 없습니다. 설정에서 넣어 주세요.');
       const ko = await translate(sync, { title, onProgress: (a, b) => st.now(1, `${a} / ${b}줄`) });
       speak = sync.map((c, i) => ({ start: c.start, end: c.end, ko: ko[i] }));
       st.done(1, '번역함');
-    } else st.done(1, '받은 대사 그대로');
+    } else st.done(1, '한국어 자막 그대로');
 
     at = 2; st.now(2);
     await ensureAsr((a, b) => st.now(2, mb(a, b)));
@@ -207,6 +263,7 @@ $('go').addEventListener('click', async () => {
   } catch (e) {
     st.fail(at);
     err.textContent = e.message;
+    if (e.openSet || e.needKey) { sheet.showModal(); $('subKey').focus(); }
   } finally { $('go').disabled = false; }
 });
 
