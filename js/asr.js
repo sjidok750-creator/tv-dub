@@ -6,7 +6,7 @@ export const MODELS = {
 
 export class Asr {
   constructor() {
-    this.worker = new Worker(new URL('./asr-worker.js', import.meta.url), { type: 'module' });
+    this.worker = new Worker(new URL('./asr-worker.js?v=36', import.meta.url), { type: 'module' });
     this.wait = new Map();
     this.seq = 0;
     this.busy = false;

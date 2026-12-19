@@ -1,15 +1,15 @@
 // 화면과 흐름. 부품은 js/ 아래.
-import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
-import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, onNotice } from './js/prep.js';
-import { fetchSubtitles, findImdb, findImdbByTitle, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js';
-import { Asr, MODELS } from './js/asr.js';
-import { Mic } from './js/mic.js';
-import { Speaker } from './js/speaker.js';
-import { Engine } from './js/engine.js';
-import { Viz } from './js/viz.js';
-import { findYoutube } from './js/yt.js';
-import { LiveDub } from './js/live.js';
-import { keepAwake } from './js/awake.js';
+import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js?v=36';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey, checkKey, onNotice } from './js/prep.js?v=36';
+import { fetchSubtitles, findImdb, findImdbByTitle, splitEpisode, sameWork, getSubKey, setSubKey, checkSubKey } from './js/subs.js?v=36';
+import { Asr, MODELS } from './js/asr.js?v=36';
+import { Mic } from './js/mic.js?v=36';
+import { Speaker } from './js/speaker.js?v=36';
+import { Engine } from './js/engine.js?v=36';
+import { Viz } from './js/viz.js?v=36';
+import { findYoutube } from './js/yt.js?v=36';
+import { LiveDub } from './js/live.js?v=36';
+import { keepAwake } from './js/awake.js?v=36';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.20 · 35'; // 내용은 판 28 그대로(대표님 요청으로 되돌림)
+const VERSION = '12.20 · 36'; // 내용은 판 28 그대로(대표님 요청으로 되돌림) + 불러오기 주소에 판 번호
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;

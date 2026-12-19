@@ -2,7 +2,7 @@
 // 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
 // 주고받는 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/live-api/live-translate)의 WebSocket 보기 그대로다.
 
-import { keepAwake } from './awake.js';
+import { keepAwake } from './awake.js?v=36';
 
 const WS_URL ='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 export const LIVE_MODEL = 'gemini-4-live-translate';

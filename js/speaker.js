@@ -3,7 +3,7 @@
 // 목소리는 구글 번역의 '읽어 주기' 소리를 일반 소리 재생(<audio>)으로 튼다.
 // 기기에 든 목소리(speechSynthesis)는 아이폰에서 말하는 동안 마이크를 끊어 버려 TV 소리를 못 듣게 되므로,
 // 구글 소리를 못 받을 때의 예비로만 쓴다.
-import { sayTime } from './cues.js';
+import { sayTime } from './cues.js?v=36';
 
 const LEAD = 0.15;  // 소리가 실제로 나오기까지 걸리는 시간만큼 미리 건다(초)
 const LATE = 1.2;   // 이보다 늦었으면 그 줄은 건너뛴다(초)
