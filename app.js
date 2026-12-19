@@ -18,7 +18,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 5';
+const VERSION = '12.19 · 6';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;

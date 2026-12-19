@@ -3,7 +3,11 @@
 // 요청 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/interactions)대로다.
 
 const DEFAULT_API = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-export const MODEL = 'gemini-3.8-flash';
+// 무료 등급에서 쓸 수 있는 모델(2026-12-19 공식 가격표). 앞의 것이 붐비거나 없으면 다음 것으로 넘어간다.
+export const MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+export const MODEL = MODELS[0];
+let prefer = 0; // 마지막으로 답을 준 모델부터 묻는다
+const pause = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 export const getKey = () => localStorage.getItem('tvdub.key') || '';
 // 붙여 넣을 때 딸려 온 빈칸·줄바꿈·안 보이는 글자를 뺀다
@@ -18,9 +22,12 @@ const WHY = {
   too_many_requests: '잠깐 요청이 몰렸습니다. 1분 뒤 다시 해 주세요.',
   permission_denied: '이 키로는 쓸 수 없는 기능입니다.',
   model_not_found: '모델 이름이 바뀐 것 같습니다. 앱을 새로 고쳐야 합니다.',
+  service_unavailable: '구글 서버가 지금 붐빕니다. 1~2분 뒤 다시 해 주세요.',
+  deadline_exceeded: '구글 서버가 지금 붐빕니다. 1~2분 뒤 다시 해 주세요.',
+  api_error: '구글 서버에 잠시 문제가 있습니다. 1~2분 뒤 다시 해 주세요.',
 };
 
-async function ask(body) {
+async function askOnce(body, model) {
   const key = getKey();
   if (!key) throw new Error('구글 키가 없습니다. 설정에서 넣어 주세요.');
   let r;
@@ -28,7 +35,7 @@ async function ask(body) {
     r = await fetch(apiUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ model: MODEL, store: false, ...body }),
+      body: JSON.stringify({ model, store: false, ...body }),
     });
   } catch (e) {
     throw new Error('구글에 닿지 못했습니다(인터넷 또는 브라우저 차단): ' + e.message);
@@ -63,6 +70,29 @@ function parseLoose(text) {
   const b = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
   if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
   throw new Error('JSON 없음');
+}
+
+// 붐비면(503 등) 잠깐 쉬었다 한 번 더 묻고, 그래도 안 되면 다음 모델로. 모델이 없다고 하면(404) 바로 다음 모델로.
+async function ask(body) {
+  let last = null;
+  for (let k = 0; k < MODELS.length; k++) {
+    const model = MODELS[(prefer + k) % MODELS.length];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const text = await askOnce(body, model);
+        prefer = MODELS.indexOf(model);
+        return text;
+      } catch (e) {
+        last = e;
+        const busy = [500, 503, 504].includes(e.status);
+        const gone = e.status === 404;
+        if (!busy && !gone) throw e;   // 키·한도·요청 잘못은 다시 물어도 같다
+        if (gone) break;               // 이 모델은 없다 — 다음 모델
+        if (attempt === 0) await pause(1500);
+      }
+    }
+  }
+  throw last;
 }
 
 /** 구글 키가 맞는지 아주 짧게 물어 본다. 반환 {ok, why} */
