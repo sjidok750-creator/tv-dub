@@ -246,7 +246,11 @@
       <select id="model" class="sr" tabindex="-1" aria-hidden="true"><option value="sturdy">sturdy</option><option value="light">light</option></select>
     </div>
     <button id="closeSet" class="ghost">닫기</button>
-    <p class="note ver" style="text-align:center; color:var(--ink-3)"></p>
+    <div style="display:flex; align-items:center; justify-content:center; gap:10px; margin-top:14px">
+      <span class="ver" style="color:var(--ink-3); font-size:13px"></span>
+      <button id="updateBtn" style="appearance:none; border:1px solid var(--hair-2); background:var(--surface); color:var(--ink-2); font:600 13px var(--sans); padding:7px 12px; border-radius:999px">새 판 확인</button>
+    </div>
+    <p id="updateMsg" class="note" style="text-align:center"></p>
   </div>
 </dialog>
 

@@ -18,21 +18,32 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 6';
-const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
+const VERSION = '12.19 · 7';
+const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
-async function checkUpdate() {
-  if (state.engine) return;
+// 반환: 'same'(지금이 최신) · 'reload'(새 판을 받아 다시 여는 중) · 'offline'(확인 못 함) · 'busy'(통역 중)
+async function checkUpdate(byHand) {
+  if (state.engine) return 'busy';
   try {
     const { v } = await (await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })).json();
-    if (!v || v === VERSION) return;
-    if (sessionStorage.getItem('tvdub.tried') === v) return; // 한 번 해 봤는데도 그대로면 되풀이하지 않는다
+    if (!v || v === VERSION) return 'same';
+    if (!byHand && sessionStorage.getItem('tvdub.tried') === v) return 'same'; // 한 번 해 봤는데도 그대로면 되풀이하지 않는다
     sessionStorage.setItem('tvdub.tried', v);
     await Promise.all(FILES.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
     location.reload();
-  } catch { /* 인터넷이 없으면 지금 판 그대로 */ }
+    return 'reload';
+  } catch { return 'offline'; /* 인터넷이 없으면 지금 판 그대로 */ }
 }
+// 켤 때마다 최신 파일을 받게 하는 일꾼(sw.js), 그리고 저장한 값(키·작품)을 아이폰이 함부로 지우지 않게 부탁
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+$('updateBtn').onclick = async () => {
+  const el = $('updateMsg');
+  el.textContent = '새 판이 있는지 보고 있습니다';
+  const r = await checkUpdate(true);
+  el.textContent = r === 'same' ? '지금이 최신 판입니다.' : r === 'reload' ? '새 판을 받아 다시 엽니다.' : r === 'busy' ? '통역을 멈춘 뒤 눌러 주세요.' : '인터넷에 닿지 못해 확인하지 못했습니다.';
+};
 checkUpdate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
 
