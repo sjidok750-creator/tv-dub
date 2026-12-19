@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 30';
+const VERSION = '12.20 · 31';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -615,7 +615,7 @@ async function startLive(auto) {
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 밀림 ${live.behind.toFixed(1)}초(긴 쉼 줄임 ${live.skipSec.toFixed(0)}초, 지난 구절 버림 ${live.dropSec.toFixed(0)}초) · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 25)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 밀림 ${live.behind.toFixed(1)}초(긴 쉼 줄임 ${live.skipSec.toFixed(0)}초, 지난 구절 버림 ${live.dropSec.toFixed(0)}초) · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다

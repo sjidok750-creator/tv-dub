@@ -9,13 +9,14 @@ export const LIVE_MODEL = 'gemini-4-live-translate';
 const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
 
 // 통역 말투 안내(목표 언어로 써야 하고, 통역 방식만 일러 줄 수 있다)
-// 판 28 의 '속도를 따라가게 간결하게'는 직역과 빠른 말을 부추겨 뺐다. 이제 뜻을 살린 의역과 또렷한 말을 청한다.
+// 판 28 의 '간결하게'는 홀로 있어 '낱말을 빽빽이 옮겨라'로 읽혀 직역을 부추겼다.
+// 판 31: 짧게 하라는 말을 의역과 묶는다 — 뜻을 살려 원래 말보다 길지 않게(영상 속도를 따라가게). 말 빠르기 지시는 뺐다.
 const GUIDE = [
-  '영화, 드라마, 예능, 뉴스, 유튜브 영상의 말을 한국어로 통역합니다.',
-  '낱말을 하나하나 옮기지 말고, 앞뒤 맥락에서 말하는 사람이 전하려는 뜻과 감정을 살려 한국 사람이 실제로 쓰는 말로 의역하세요.',
+  '영화, 드라마, 예능, 뉴스, 유튜브 영상의 말을 한국어로 동시통역합니다.',
+  '낱말을 하나하나 옮기지 말고, 맥락에서 말하는 사람이 전하려는 뜻과 감정을 살려 한국 사람이 실제로 쓰는 말로 의역하세요.',
+  '영상의 속도를 따라갈 수 있게, 핵심 뜻만 살려 원래 말보다 길지 않은 짧은 한국어로 옮기고 설명을 덧붙이지 마세요.',
   '관용구, 농담, 말장난은 같은 느낌을 주는 한국어 표현으로 바꾸세요.',
   '친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요.',
-  '또박또박 차분한 속도로 말하세요.',
   '사람 이름과 고유 명사는 한국에서 널리 쓰는 표기를 따르세요.',
 ].join(' ');
 
@@ -233,7 +234,7 @@ export class LiveDub {
     this.onHint && this.onHint('loop');
   }
 
-  // 마이크가 준 0.1초 토막(16 kHz 16비트)을 보낸다
+  // 마이크가 준 0.04초 토막(16 kHz 16비트)을 보낸다
   _send(pcm) {
     const ws = this.ws;
     if (!this.ready || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -292,15 +293,16 @@ export class LiveDub {
       for (const it of this._q) { if (it[key] < newest && it[key] !== playing) { this._qSecs -= it.secs; this.dropSec += it.secs; this._dropped.push(it); } else keep.push(it); }
       if (keep.length < this._q.length) { this._q = keep; this.flushes++; }
     };
-    if (this.behind > 10) dropOlder('phrase', this._playingPhrase);
-    if (Math.max(0, this._nextAt - now) + this._qSecs > 15) dropOlder('seg', this._playingSeg);
+    // (판 31: 대표님이 '몇 초 늦더라도 맥락 통역'보다 '영상 속도를 따라가기'를 고름 — 일찍 버린다. 말 빠르기는 그대로 둔다.)
+    if (this.behind > 3) dropOlder('phrase', this._playingPhrase);
+    if (Math.max(0, this._nextAt - now) + this._qSecs > 5) dropOlder('seg', this._playingSeg);
     // 1.5초 앞까지 걸어 둔다 — 화면이 잠깐 멈추거나 타이머가 늦어져도 말이 끊기지 않게
     while (this._q.length && this._nextAt - now < 1.5) {
       const it = this._q.shift();
       this._qSecs -= it.secs;
       if (it.quiet) {
         this._runQuiet += it.secs;
-        if (this.behind > 1.5 && this._runQuiet > 0.3) { this.skipSec += it.secs; continue; } // 긴 쉼만 0.3초로 줄인다
+        if (this.behind > 0.6 && this._runQuiet > 0.15) { this.skipSec += it.secs; continue; } // 밀리기 시작하면 쉼을 0.15초로 줄인다(낱말 속은 안 건드림)
       } else this._runQuiet = 0;
       const node = ctx.createBufferSource();
       node.buffer = it.buf;

@@ -72,8 +72,8 @@ export class Mic {
     this.slip = 0;       // 그 뒤로 빠진 표본만큼의 시간(초)
     this.gapSample = 0;  // 마지막으로 끊겼던 자리(표본 번호)
     this.gaps = 0;       // 끊긴 횟수
-    this.onChunk = null; // (Int16Array 1,600개 = 0.1초)
-    this._pcm = new Int16Array(SR / 10); this._pcmN = 0;
+    this.onChunk = null; // (Int16Array 640개 = 0.04초)
+    this._pcm = new Int16Array(SR / 25); this._pcmN = 0; // 구글 권고(20~40 ms)대로 0.04초씩 — 모아 두는 시간만큼 통역이 늦어진다
     this.auto = 1;       // 바로 통역으로 보낼 때 소리를 키우는 배수
   }
 
@@ -119,7 +119,7 @@ export class Mic {
   _write(v) {
     this.ring[this.total % KEEP] = v;
     this.total++;
-    if (this.onChunk) { // 바로 통역용: 0.1초(1,600표본)씩 16비트로 모아 넘긴다. 멀리서 들리는 TV 소리는 작으니 알맞게 키운다
+    if (this.onChunk) { // 바로 통역용: 0.04초(640표본)씩 16비트로 모아 넘긴다. 멀리서 들리는 TV 소리는 작으니 알맞게 키운다
       this._pcm[this._pcmN++] = Math.round(soften(v * this.auto) * 32767); // 키운 소리가 깨지지 않게 부드럽게 누른다
       if (this._pcmN === this._pcm.length) { this.onChunk(this._pcm.slice(0)); this._pcmN = 0; }
     }
