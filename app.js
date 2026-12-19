@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.20 · 34';
+const VERSION = '12.20 · 35'; // 내용은 판 28 그대로(대표님 요청으로 되돌림)
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -575,15 +575,13 @@ async function startLive(auto) {
     state.mic = mic;
     state.viz.setAnalyser(mic.analyser);
     // 목소리: 기본은 정해 둔 목소리 하나(오래 들어도 한결같음). 스위치를 켜면 말하는 사람의 목소리를 따라 한다.
-    // 깊은 통역(기본): 맥락에 맞는 의역, 조금 늦음. 이번에 깊은 통역이 안 됐으면(되돌아옴) 빠른 통역으로.
-    const mode = $('deepMode').checked && !state.fastOnly ? 'deep' : 'fast';
-    const live = new LiveDub({ key: getKey(), mic, mode, mount: $('miniSlot'), voice: mode === 'fast' && $('mimic').checked ? '' : 'Kore', title: $('liveTitle').value.trim() });
+    const live = new LiveDub({ key: getKey(), mic, mount: $('miniSlot'), voice: $('mimic').checked ? '' : 'Kore', title: $('liveTitle').value.trim() });
     live.gain && (live.gain.gain.value = +$('liveVol').value);
     live.onState = (s) => {
       const [text, cls] = LIVE_LABEL[s] || LIVE_LABEL.connecting;
       setPill(text, cls);
       state.viz.setState(s === 'speaking' || s === 'listening' ? 'locked' : 'search');
-      if ((s === 'listening' || s === 'speaking') && !(state.pinMsg > Date.now())) $('playMsg').textContent = live.got ? '' : live.mode === 'deep' ? '영상을 트세요. 한 문장이 끝날 때마다 통역합니다.' : '영상을 트세요. 말이 들리면 곧바로 통역합니다.';
+      if (s === 'listening' || s === 'speaking') $('playMsg').textContent = live.got ? '' : '영상을 트세요. 말이 들리면 곧바로 통역합니다.';
     };
     live.onLang = (code) => {
       // 알아챈 언어를 한국어 이름으로 보여 준다(예: 일본어 → 한국어)
@@ -595,19 +593,13 @@ async function startLive(auto) {
       const el = $('ko');
       if (el.textContent !== ko) el.textContent = ko;
       $('orig').textContent = src;
-      if (ko && !(state.pinMsg > Date.now())) $('playMsg').textContent = ''; // 알려 둔 안내는 잠깐 남겨 둔다
+      if (ko) $('playMsg').textContent = '';
     };
     live.onHint = () => { $('playMsg').textContent = '통역 소리가 마이크로 되돌아와 같은 말이 되풀이되어 잠깐 끊었습니다. 이어폰을 끼거나 통역 소리를 줄이면 깨끗해집니다.'; };
     live.onError = (text, kind) => {
       stopLive();
       errEl.textContent = text;
       if (kind === 'badKey') openSettings('key');
-    };
-    // 깊은 통역이 안 되면 멈추지 않고 빠른 통역으로 바꿔 이어 간다(이번에 앱을 켜 둔 동안)
-    live.onFallback = (why) => {
-      stopLive();
-      state.fastOnly = true;
-      startLive(true).then(() => { $('playMsg').textContent = `${why} 빠른 통역으로 바꿨습니다.`; state.pinMsg = Date.now() + 10000; });
     };
     live.start();
     setTimeout(armDim, 0);
@@ -623,8 +615,7 @@ async function startLive(auto) {
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      const since = live.lastTurnAt ? Math.round((performance.now() - live.lastTurnAt) / 1000) + '초 전' : '아직 없음';
-      $('diag').textContent = `${live.mode === 'deep' ? (live.lean ? `깊은 통역(줄인 설정 — 처음 설정 거절 ${live.leanWhy})` : '깊은 통역') : '빠른 통역'} · 통역 차례 ${live.turns}번(마지막 ${since}, 말 끝 대신 알림 ${live.ends}번) · 보낸 소리 ${Math.round(live.sent / 25)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 밀림 ${live.behind.toFixed(1)}초(긴 쉼 줄임 ${live.skipSec.toFixed(0)}초, 지난 구절 버림 ${live.dropSec.toFixed(0)}초) · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 밀림 ${live.behind.toFixed(1)}초(쉼 건너뜀 ${live.skipSec.toFixed(0)}초, 버림 ${live.flushes}회) · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다
@@ -689,14 +680,6 @@ $('pipBtn').onclick = async () => {
 $('liveTitle').value = localStorage.getItem('tvdub.liveTitle') || '';
 $('liveTitle').addEventListener('change', () => {
   localStorage.setItem('tvdub.liveTitle', $('liveTitle').value.trim());
-  if (state.live) { stopLive(); startLive(false); }
-});
-
-// 판 34: 깊은 통역이 진짜 모델에서 엉망이라(대표님 12/20) 기본을 다시 빠른 통역으로. 깊은 통역은 켜야만 쓴다.
-$('deepMode').checked = localStorage.getItem('tvdub.deep') === '1';
-$('deepMode').addEventListener('change', () => {
-  localStorage.setItem('tvdub.deep', $('deepMode').checked ? '1' : '0');
-  state.fastOnly = false;
   if (state.live) { stopLive(); startLive(false); }
 });
 
