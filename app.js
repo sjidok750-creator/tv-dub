@@ -20,7 +20,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 21';
+const VERSION = '12.19 · 22';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -63,7 +63,11 @@ async function hintUpdate() {
   $('newVer').classList.remove('hide');
 }
 $('newVer').onclick = () => { $('newVer').textContent = '새 판을 받는 중입니다'; takeUpdate(); };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) hintUpdate(); });
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) return;
+  hintUpdate();
+  if ((state.live || state.engine) && navigator.wakeLock) { try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ } }
+});
 
 // ---------- 설정 서랍 ----------
 const sheet = $('sheet');
@@ -583,12 +587,19 @@ async function startLive(auto) {
       if (kind === 'badKey') openSettings('key');
     };
     live.start();
+    if ('mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: '바로 통역', artist: 'TV 통역', artwork: [{ src: './icon-512.png', sizes: '512x512', type: 'image/png' }] });
+        navigator.mediaSession.playbackState = 'playing';
+        for (const act of ['pause', 'stop']) navigator.mediaSession.setActionHandler(act, () => stopLive());
+      } catch { /* 잠금 화면 표시를 못 쓰는 기기 */ }
+    }
     live.gain.gain.value = +$('liveVol').value;
     state.live = live;
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? '재생 칸' : '바로'} · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다
@@ -603,6 +614,7 @@ async function startLive(auto) {
 
 function stopLive() {
   clearInterval(state.liveTimer);
+  if ('mediaSession' in navigator) { try { navigator.mediaSession.playbackState = 'none'; } catch { /* 못 쓰는 기기 */ } }
   state.live && state.live.stop();
   state.mic && state.mic.stop();
   state.wake && state.wake.release().catch(() => {});

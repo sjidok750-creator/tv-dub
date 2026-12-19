@@ -65,7 +65,31 @@ export class LiveDub {
     const ctx = this.mic.ctx;
     this.gain = ctx.createGain();
     this.gain.gain.value = 1;
-    this.gain.connect(ctx.destination);
+    // 통역 소리는 '소리 재생 칸'(<audio>)으로 내보낸다. 마이크 + 재생 칸은 휴대폰이 통화로 여기는 꼴이라,
+    // 화면이 꺼지거나 다른 앱으로 넘어가도 계속 들릴 수 있다. 이 길이 안 되는 기기에서는 소리 장치로 바로 내보낸다.
+    this.route = 'direct';
+    try {
+      const dest = ctx.createMediaStreamDestination();
+      const el = new Audio();
+      el.autoplay = true; el.playsInline = true;
+      el.srcObject = dest.stream;
+      this.gain.connect(dest);
+      this.el = el; this.route = 'element';
+      const direct = () => { // 재생 칸이 거절되면 바로 내보내는 길로 바꾼다
+        if (this.route !== 'element') return;
+        this.route = 'direct';
+        try { this.gain.disconnect(); } catch { /* 이미 끊김 */ }
+        this.gain.connect(ctx.destination);
+      };
+      const p = el.play();
+      if (p && p.catch) p.catch(direct);
+      el.addEventListener('error', direct);
+    } catch {
+      this.gain.connect(ctx.destination);
+    }
+    // 뒤로 갔다 올 때 소리 장치가 멈춰 있으면 다시 깨운다
+    this._onCtx = () => { if (this.running && ctx.state !== 'running') ctx.resume().catch(() => {}); };
+    ctx.addEventListener('statechange', this._onCtx);
     this.mic.onChunk = (pcm) => this._send(pcm);
     this._connect();
     this._watch = setInterval(() => {
@@ -86,6 +110,8 @@ export class LiveDub {
       try { ws.close(1000, 'Done'); } catch { /* 이미 닫힘 */ }
     }
     try { this.gain && this.gain.disconnect(); } catch { /* 이미 끊김 */ }
+    try { this.mic.ctx.removeEventListener('statechange', this._onCtx); } catch { /* 이미 닫힘 */ }
+    if (this.el) { try { this.el.pause(); this.el.srcObject = null; } catch { /* 이미 멈춤 */ } this.el = null; }
   }
 
   _state(s) { if (s !== this.state) { this.state = s; this.onState && this.onState(s); } }
