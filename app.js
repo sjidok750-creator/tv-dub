@@ -18,34 +18,42 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 10';
+const VERSION = '12.19 · 11';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
-// 반환: 'same'(지금이 최신) · 'reload'(새 판을 받아 다시 여는 중) · 'offline'(확인 못 함) · 'busy'(통역 중)
-async function checkUpdate(byHand) {
-  if (state.engine) return 'busy';
+// 반환: 'same'(지금이 최신) · 'new'(새 판이 있음) · 'offline'(확인 못 함)
+async function latestVersion() {
   try {
     const { v } = await (await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })).json();
-    if (!v || v === VERSION) return 'same';
-    if (!byHand && sessionStorage.getItem('tvdub.tried') === v) return 'same'; // 한 번 해 봤는데도 그대로면 되풀이하지 않는다
-    sessionStorage.setItem('tvdub.tried', v);
-    await Promise.all(FILES.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
-    location.reload();
-    return 'reload';
-  } catch { return 'offline'; /* 인터넷이 없으면 지금 판 그대로 */ }
+    return !v || v === VERSION ? 'same' : 'new';
+  } catch { return 'offline'; }
 }
-// 켤 때마다 최신 파일을 받게 하는 일꾼(sw.js), 그리고 저장한 값(키·작품)을 아이폰이 함부로 지우지 않게 부탁
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+// 새 판 받기 — 사람이 눌렀을 때만 한다(스스로 다시 열다가 화면이 안 뜨는 일이 없게)
+async function takeUpdate() {
+  await Promise.all(FILES.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
+  location.replace(location.pathname + '?v=' + Date.now());
+}
+// 예전 판이 붙여 둔 일꾼은 떼어 낸다(아이폰에서 화면 열기를 막을 수 있다)
+if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 $('updateBtn').onclick = async () => {
   const el = $('updateMsg');
+  if (state.engine) { el.textContent = '통역을 멈춘 뒤 눌러 주세요.'; return; }
   el.textContent = '새 판이 있는지 보고 있습니다';
-  const r = await checkUpdate(true);
-  el.textContent = r === 'same' ? '지금이 최신 판입니다.' : r === 'reload' ? '새 판을 받아 다시 엽니다.' : r === 'busy' ? '통역을 멈춘 뒤 눌러 주세요.' : '인터넷에 닿지 못해 확인하지 못했습니다.';
+  const r = await latestVersion();
+  if (r === 'new') { el.textContent = '새 판을 받아 다시 엽니다.'; await takeUpdate(); }
+  else el.textContent = r === 'same' ? '지금이 최신 판입니다.' : '인터넷에 닿지 못해 확인하지 못했습니다.';
 };
-checkUpdate();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
+// 켤 때와 다시 앞으로 나올 때 새 판이 있으면 첫 화면 위에 알림 띠를 보여 준다
+async function hintUpdate() {
+  if (state.engine) return;
+  const r = await latestVersion();
+  $('newVer').classList.toggle('hide', r !== 'new');
+}
+$('newVer').onclick = () => { $('newVer').textContent = '새 판을 받는 중입니다'; takeUpdate(); };
+hintUpdate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) hintUpdate(); });
 
 // ---------- 설정 서랍 ----------
 const sheet = $('sheet');

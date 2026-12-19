@@ -1,20 +1,8 @@
-// 앱 파일은 켤 때마다 서버에 새것이 있는지 물어 받는다(아이폰이 옛 화면을 붙들지 못하게).
-// 받은 것은 보관해 두고, 인터넷이 안 될 때만 보관한 것을 쓴다. 다른 곳(구글·자막·인식 모델)으로 가는 요청은 건드리지 않는다.
-const CACHE = 'tvdub-shell';
+// 이 일꾼은 아무 요청도 가로채지 않는다. 예전 판(12.19 · 7~10)의 일꾼이 아이폰에서 화면 열기를 막을 수 있어,
+// 그 자리를 이 빈 일꾼이 차지한 뒤 보관해 둔 파일을 지우고 스스로 물러난다.
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  e.respondWith((async () => {
-    try {
-      const fresh = await fetch(req.url, { cache: 'no-cache' });
-      if (fresh.ok) { const c = await caches.open(CACHE); await c.put(req.url, fresh.clone()); }
-      return fresh;
-    } catch (err) {
-      const kept = await caches.match(req.url);
-      if (kept) return kept;
-      throw err;
-    }
-  })());
-});
+self.addEventListener('activate', (e) => e.waitUntil((async () => {
+  try { for (const k of await caches.keys()) await caches.delete(k); } catch { /* 지울 것이 없음 */ }
+  try { await self.clients.claim(); } catch { /* 붙을 화면이 없음 */ }
+  try { await self.registration.unregister(); } catch { /* 이미 물러남 */ }
+})()));
