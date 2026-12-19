@@ -50,7 +50,10 @@ async function askOnce(body, model, ms) {
     raw = await r.text();
   } catch (e) {
     if (ctl.signal.aborted) { const err = new Error(WHY.deadline_exceeded); err.status = 504; err.late = true; throw err; }
-    throw new Error('구글에 닿지 못했습니다(인터넷 또는 브라우저 차단): ' + e.message);
+    // 연결이 끊김 — 구글이 붐빌 때도 이렇게 끊긴다. 다시 물어 볼 만한 오류로 표시한다.
+    const err = new Error('구글과 연결이 끊겼습니다. 인터넷을 확인하거나 1~2분 뒤 다시 해 주세요.');
+    err.net = true; err.detail = e.message;
+    throw err;
   } finally { clearTimeout(timer); }
   let j = null;
   try { j = JSON.parse(raw); } catch { /* JSON 이 아닌 답 */ }
@@ -99,10 +102,10 @@ async function ask(body, { ms = 60000 } = {}) {
       } catch (e) {
         last = e;
         if (e.status === 400 && !e.badKey && send.generation_config) { plain = true; attempt--; continue; } // 생각 깊이 지정을 빼고 같은 모델에 다시
-        const busy = [500, 503].includes(e.status);
+        const busy = [500, 503].includes(e.status) || e.net; // 붐빔·끊김은 같은 모델에 한 번 더
         if (!busy && !e.late && e.status !== 404) throw e; // 키·한도·요청 잘못은 다시 물어도 같다
         if (!busy) break;                                    // 답이 늦거나 없는 모델 — 다음 모델
-        if (attempt === 0) { tell('구글이 붐벼 다시 묻고 있습니다'); await pause(1500); }
+        if (attempt === 0) { tell(e.net ? '연결이 끊겨 다시 묻고 있습니다' : '구글이 붐벼 다시 묻고 있습니다'); await pause(1500); }
       }
     }
   }
