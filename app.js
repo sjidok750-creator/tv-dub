@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.20 · 33';
+const VERSION = '12.20 · 34';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -692,7 +692,8 @@ $('liveTitle').addEventListener('change', () => {
   if (state.live) { stopLive(); startLive(false); }
 });
 
-$('deepMode').checked = localStorage.getItem('tvdub.deep') !== '0';
+// 판 34: 깊은 통역이 진짜 모델에서 엉망이라(대표님 12/20) 기본을 다시 빠른 통역으로. 깊은 통역은 켜야만 쓴다.
+$('deepMode').checked = localStorage.getItem('tvdub.deep') === '1';
 $('deepMode').addEventListener('change', () => {
   localStorage.setItem('tvdub.deep', $('deepMode').checked ? '1' : '0');
   state.fastOnly = false;
