@@ -1,0 +1,17 @@
+{
+  "name": "TV 통역",
+  "short_name": "TV 통역",
+  "description": "TV 옆에 휴대폰을 두면 화면 속 대사를 같은 순간에 우리말 목소리로 들려 줍니다.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a0b0f",
+  "theme_color": "#0a0b0f",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,153 @@
+// 사전작업: 사진으로 작품 알아보기 · 유튜브 영상에서 대사 받기 · 한국어 더빙 대사로 옮기기.
+// 구글 Gemini API(무료 등급) 를 브라우저에서 바로 부른다. 키는 이 기기에만 저장된다.
+// 요청 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/interactions)대로다.
+
+const DEFAULT_API = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+export const MODEL = 'gemini-3.8-flash';
+
+export const getKey = () => localStorage.getItem('tvdub.key') || '';
+export const setKey = (k) => localStorage.setItem('tvdub.key', k.trim());
+const apiUrl = () => localStorage.getItem('tvdub.api') || DEFAULT_API;
+
+const WHY = {
+  authentication: '구글 키가 틀렸거나 만료됐습니다. 설정에서 키를 다시 넣어 주세요.',
+  quota_exceeded: '오늘 무료 한도를 다 썼습니다. 내일(태평양 시각 자정 뒤) 다시 됩니다.',
+  rate_limit_exceeded: '잠깐 요청이 몰렸습니다. 1분 뒤 다시 해 주세요.',
+  too_many_requests: '잠깐 요청이 몰렸습니다. 1분 뒤 다시 해 주세요.',
+  permission_denied: '이 키로는 쓸 수 없는 기능입니다.',
+  model_not_found: '모델 이름이 바뀐 것 같습니다. 앱을 새로 고쳐야 합니다.',
+};
+
+async function ask(body) {
+  const key = getKey();
+  if (!key) throw new Error('구글 키가 없습니다. 설정에서 넣어 주세요.');
+  let r;
+  try {
+    r = await fetch(apiUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ model: MODEL, store: false, ...body }),
+    });
+  } catch (e) {
+    throw new Error('구글에 닿지 못했습니다(인터넷 또는 브라우저 차단): ' + e.message);
+  }
+  const j = await r.json().catch(() => null);
+  if (!r.ok) {
+    const code = j && j.error && j.error.code;
+    const err = new Error(WHY[code] || `구글이 거절했습니다(${r.status} ${code || ''}): ${(j && j.error && j.error.message) || ''}`);
+    err.status = r.status; err.code = code;
+    throw err;
+  }
+  const text = (j.steps || [])
+    .filter((s) => s.type === 'model_output')
+    .flatMap((s) => s.content || [])
+    .filter((c) => c.type === 'text')
+    .map((c) => c.text).join('');
+  return text;
+}
+
+async function askJson(body, schema) {
+  const text = await ask({ ...body, response_format: { type: 'text', mime_type: 'application/json', schema } });
+  try { return JSON.parse(text); }
+  catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류).'); }
+}
+
+/** 사진(TV·모니터 화면) → {kind, title, episode, language, position_seconds, need} */
+export async function identify(base64, mime) {
+  return askJson({
+    input: [
+      { type: 'text', text: 'This photo shows a TV or monitor screen playing some video. Identify what is playing. kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the exact title as shown or as you recognise it (keep the original language). episode: season/episode if visible, else "". language: BCP-47 code of the language being SPOKEN in the content (e.g. "en", "ja"). position_seconds: the current playback position in seconds if a progress bar or time code is visible, else -1. channel: uploader/channel/network name if visible, else "". Do not guess a title you cannot support from the image; use "" instead.' },
+      { type: 'image', data: base64, mime_type: mime },
+    ],
+  }, {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['youtube', 'movie', 'series', 'broadcast', 'unknown'] },
+      title: { type: 'string' }, episode: { type: 'string' }, channel: { type: 'string' },
+      language: { type: 'string' }, position_seconds: { type: 'number' },
+    },
+    required: ['kind', 'title', 'language', 'position_seconds'],
+  });
+}
+
+const DUB_RULES = `Write Korean DUBBING lines: natural spoken Korean as a voice actor would say it, not a literal translation.
+- Each line must be sayable within the time given (about 6 Korean syllables per second). Shorten freely; keep the meaning.
+- Keep the speaker's tone (casual/formal). Use 존댓말 for talks and narration, 반말 between close characters.
+- Names: write them in Hangul. Numbers: write as they are spoken in Korean.
+- For lines with no speech (laughter, music, sound effects, applause) give "".`;
+
+const LINES_SCHEMA = {
+  type: 'array',
+  items: { type: 'object', properties: { i: { type: 'integer' }, ko: { type: 'string' } }, required: ['i', 'ko'] },
+};
+
+/** 원어 자막 → 한국어 더빙 대사. cues = [{start, end, text}], 반환 = 같은 길이의 ko 배열 */
+export async function translate(cues, { title = '', onProgress } = {}) {
+  const ko = new Array(cues.length).fill('');
+  const SIZE = 150;
+  for (let a = 0; a < cues.length; a += SIZE) {
+    const part = cues.slice(a, a + SIZE).map((c, k) => {
+      const i = a + k;
+      const next = i + 1 < cues.length ? cues[i + 1].start : c.end;
+      return { i, sec: +Math.max(0.6, Math.max(c.end, next) - c.start).toFixed(1), text: c.text };
+    });
+    const out = await askJson({
+      system_instruction: DUB_RULES,
+      input: `Title: ${title || '(unknown)'}\nTranslate every item. "sec" is the time available for the line. Return one object per item with the same "i".\n${JSON.stringify(part)}`,
+    }, LINES_SCHEMA);
+    for (const o of out) if (o.i >= a && o.i < a + SIZE) ko[o.i] = String(o.ko || '').trim();
+    onProgress && onProgress(Math.min(cues.length, a + SIZE), cues.length);
+  }
+  return ko;
+}
+
+const YT_SCHEMA = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: { start: { type: 'number' }, end: { type: 'number' }, text: { type: 'string' }, ko: { type: 'string' } },
+    required: ['start', 'end', 'text', 'ko'],
+  },
+};
+
+export function youtubeId(url) {
+  const m = String(url).match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+/**
+ * 유튜브 영상(공개 영상만)에서 대사와 한국어 더빙 대사를 시각과 함께 받는다. 10분씩 끊어서 묻는다.
+ * 반환 {sync, speak}. 시각은 모델이 들은 대로라 자막 파일보다 거칠 수 있다.
+ */
+export async function youtubeLines(url, { title = '', onProgress, maxMinutes = 180 } = {}) {
+  const id = youtubeId(url);
+  if (!id) throw new Error('유튜브 주소를 알아보지 못했습니다.');
+  const uri = `https://www.youtube.com/watch?v=${id}`;
+  const SPAN = 600;
+  const sync = [], speak = [];
+  for (let from = 0; from < maxMinutes * 60; from += SPAN) {
+    let part;
+    try {
+      part = await askJson({
+        system_instruction: DUB_RULES,
+        input: [
+          { type: 'video', uri, processing: { type: 'static', start_offset: `${from}s`, end_offset: `${from + SPAN}s`, fps: 0.2 } },
+          { type: 'text', text: `Title: ${title || '(unknown)'}\nTranscribe every spoken line in this part of the video, in order, in the language spoken (verbatim, one short sentence or clause per item, at most about 12 words). "start" and "end" are seconds from the beginning of the WHOLE video (this part begins at ${from} s), to one decimal place, marking exactly when the words are spoken. "ko" is the Korean dubbing line for that item. Skip music and sound effects. If nobody speaks, return [].` },
+        ],
+      }, YT_SCHEMA);
+    } catch (e) {
+      if (from > 0 && e.status === 400) break; // 영상 끝을 넘어섰다
+      throw e;
+    }
+    const good = part.filter((p) => isFinite(p.start) && isFinite(p.end) && p.text).sort((a, b) => a.start - b.start);
+    if (!good.length && from > 0) break;
+    for (const p of good) {
+      sync.push({ start: p.start, end: Math.max(p.end, p.start + 0.3), text: p.text });
+      speak.push({ start: p.start, end: Math.max(p.end, p.start + 0.3), ko: String(p.ko || '').trim() });
+    }
+    onProgress && onProgress(from + SPAN);
+    if (good.length && good[good.length - 1].end < from + SPAN - 120) break; // 이 토막 끝 2분 넘게 말이 없으면 끝난 것으로
+  }
+  if (!sync.length) throw new Error('이 영상에서 대사를 받지 못했습니다.');
+  return { sync, speak };
+}

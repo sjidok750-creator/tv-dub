@@ -1,0 +1,316 @@
+// 화면과 흐름. 부품은 js/ 아래.
+import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId } from './js/cues.js';
+import { identify, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
+import { Asr, MODELS } from './js/asr.js';
+import { Mic } from './js/mic.js';
+import { Speaker } from './js/speaker.js';
+import { Engine } from './js/engine.js';
+import { Viz } from './js/viz.js';
+
+const $ = (id) => document.getElementById(id);
+const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
+
+const state = { photo: null, pack: null, asr: null, mic: null, engine: null, speaker: new Speaker(), wake: null, viz: new Viz($('viz')) };
+window.__tvdub = state; // 점검·시험용
+
+// ---------- 설정 서랍 ----------
+const sheet = $('sheet');
+$('openSet').onclick = () => { sheet.showModal(); $('sheetIn').focus(); };
+$('closeSet').onclick = () => sheet.close();
+sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); }); // 바깥을 누르면 닫힘
+$('key').value = getKey();
+$('key').addEventListener('change', () => setKey($('key').value));
+function setModel(v) {
+  $('model').value = v;
+  localStorage.setItem('tvdub.model', v);
+  for (const b of $('modelSeg').children) b.setAttribute('aria-pressed', String(b.dataset.v === v));
+  if (state.asr && state.asr.model !== MODELS[v]) { state.asr.close(); state.asr = null; }
+}
+setModel(localStorage.getItem('tvdub.model') || 'sturdy');
+for (const b of $('modelSeg').children) b.onclick = () => setModel(b.dataset.v);
+
+// ---------- 고르는 칸 ----------
+for (const t of document.querySelectorAll('.tile')) {
+  t.onclick = () => {
+    for (const o of document.querySelectorAll('.tile')) o.setAttribute('aria-selected', String(o === t));
+    for (const p of document.querySelectorAll('.panel')) p.classList.toggle('hide', p.dataset.panel !== t.dataset.tab);
+  };
+}
+for (const [id, nameId] of [['subOrig', 'subOrigName'], ['subKo', 'subKoName']]) {
+  const input = $(id), label = document.querySelector(`label[for=${id}]`), first = $(nameId).textContent;
+  input.addEventListener('change', () => {
+    const f = input.files[0];
+    $(nameId).textContent = f ? f.name : first;
+    label.classList.toggle('has', !!f);
+  });
+}
+
+// ---------- 내 작품 ----------
+// 포스터 빛깔: 극장 느낌이 나는 여덟 가지 가운데 제목에 따라 하나
+const POSTERS = [['#e0a15a', '#5a2410'], ['#c2566f', '#3a0f2c'], ['#5c7fd6', '#141a4a'], ['#3fa58f', '#0b2f33'], ['#a86fd1', '#2a1247'], ['#d8744a', '#3d1408'], ['#6f93a8', '#16242e'], ['#c9b06a', '#3b2d0e']];
+function posterStyle(title) {
+  let h = 7;
+  for (const ch of title) h = (h * 31 + ch.codePointAt(0)) % 9973;
+  const [a, b] = POSTERS[h % POSTERS.length];
+  return `background: linear-gradient(155deg, ${a}, ${b})`;
+}
+function drawPacks() {
+  const list = listPacks();
+  const box = $('packs');
+  box.innerHTML = '';
+  $('packCount').textContent = list.length ? `${list.length}편` : '';
+  if (!list.length) {
+    box.innerHTML = `<div class="empty">
+      <svg viewBox="0 0 120 76" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="22" y="8" width="76" height="48" rx="7"/><path d="M52 23v18l15-9z"/><path d="M48 66h24M60 56v10"/><path d="M10 24q-5 8 0 16M110 24q5 8 0 16" opacity=".6"/></svg>
+      준비해 둔 작품이 여기에 모입니다.</div>`;
+    return;
+  }
+  for (const p of list) {
+    const title = p.title || '이름 없는 작품';
+    const el = document.createElement('div');
+    el.className = 'work';
+    el.innerHTML = `<div class="poster"></div><div class="meta"><b></b><span></span></div>
+      <button class="del" aria-label="지우기">${icon('trash')}</button><span class="go">${icon('play')}</span>`;
+    const poster = el.querySelector('.poster');
+    poster.style.cssText = posterStyle(title);
+    poster.textContent = [...title.replace(/^[^\p{L}\p{N}]+/u, '')][0] || '·';
+    el.querySelector('b').textContent = title;
+    el.querySelector('.meta span').textContent = `대사 ${p.lines.toLocaleString()}줄 · ${fmt(p.length)}`;
+    el.onclick = () => openPack(loadPack(p.id));
+    el.querySelector('.del').onclick = (e) => {
+      e.stopPropagation();
+      if (confirm(`「${title}」을 지울까요?`)) { removePack(p.id); drawPacks(); }
+    };
+    box.appendChild(el);
+  }
+}
+drawPacks();
+
+// ---------- 사진 ----------
+const readB64 = (file) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(file); });
+const readText = (file) => file.text();
+
+// 큰 사진은 줄여서 보낸다(긴 변 1600)
+async function shrink(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return { data: c.toDataURL('image/jpeg', 0.85).split(',')[1], mime: 'image/jpeg' };
+  } catch { return { data: await readB64(file), mime: file.type || 'image/jpeg' }; }
+}
+
+const KIND = { youtube: '유튜브 영상', movie: '영화', series: '시리즈', broadcast: '방송', unknown: '알 수 없는 영상' };
+$('photo').addEventListener('change', async () => {
+  const f = $('photo').files[0];
+  const msg = $('photoMsg');
+  if (!f) return;
+  msg.className = 'note';
+  const img = document.createElement('img');
+  img.src = URL.createObjectURL(f); img.alt = '';
+  $('photoThumb').replaceChildren(img);
+  if (!getKey()) { msg.textContent = '사진으로 알아보려면 설정에 구글 키가 있어야 합니다. 없으면 작품 이름을 직접 적어 주세요.'; return; }
+  msg.textContent = '사진을 보고 있습니다';
+  try {
+    const small = await shrink(f);
+    const r = await identify(small.data, small.mime);
+    state.photo = r;
+    if (r.title && !$('title').value) $('title').value = r.title + (r.episode ? ' ' + r.episode : '');
+    if (r.language) { const code = r.language.slice(0, 2).toLowerCase(); if ([...$('lang').options].some((o) => o.value === code)) $('lang').value = code; }
+    const pos = r.position_seconds >= 0 ? ` 지금 ${fmt(r.position_seconds)} 근처입니다.` : '';
+    const need = r.kind === 'youtube' ? '「유튜브 링크」에 주소를 붙여 주세요.'
+      : r.kind === 'broadcast' ? '생방송은 미리 받을 대사가 없어 이 방식으로는 안 됩니다.'
+      : '「자막 파일」에 원어 자막을 넣어 주세요.';
+    msg.className = 'note good';
+    msg.textContent = `${KIND[r.kind] || '영상'}${r.title ? ' 「' + r.title + '」' : ''}로 알아봤습니다.${pos} ${need}`;
+  } catch (e) { msg.textContent = '사진을 알아보지 못했습니다. ' + e.message; }
+});
+
+// ---------- 사전작업 ----------
+function steps(names) {
+  const ul = $('steps');
+  ul.innerHTML = '';
+  const li = names.map((n) => { const el = document.createElement('li'); el.innerHTML = '<span></span><em></em>'; el.firstChild.textContent = n; ul.appendChild(el); return el; });
+  const set = (i, cls, extra) => { li[i].className = cls; li[i].lastChild.textContent = extra || ''; };
+  return { now: (i, x) => set(i, 'now', x), done: (i, x) => set(i, 'done', x), fail: (i) => set(i, 'fail', '') };
+}
+
+async function ensureAsr(onProgress) {
+  const model = MODELS[$('model').value] || MODELS.sturdy;
+  if (state.asr && state.asr.model === model) return state.asr;
+  if (state.asr) state.asr.close();
+  const asr = new Asr();
+  const seen = new Map();
+  asr.onProgress = (p) => {
+    seen.set(p.file, [p.loaded, p.total]);
+    let a = 0, b = 0;
+    for (const [l, t] of seen.values()) { a += l; b += t; }
+    onProgress && onProgress(a, b);
+  };
+  await asr.load(model);
+  state.asr = asr;
+  return asr;
+}
+const mb = (a, b) => `${(a / 1048576).toFixed(0)} / ${(b / 1048576).toFixed(0)} MB`;
+
+$('go').addEventListener('click', async () => {
+  const err = $('prepErr');
+  err.textContent = '';
+  const st = steps(['대사 받기', '한국어 대사 만들기', '소리 알아듣기 준비', '저장']);
+  let at = 0;
+  $('go').disabled = true;
+  try {
+    const title = $('title').value.trim();
+    const fo = $('subOrig').files[0], fk = $('subKo').files[0];
+    const yt = $('yt').value.trim();
+    let sync = null, speak = null;
+
+    st.now(0);
+    if (fo) {
+      const sets = parseSubtitle(await readText(fo), fo.name);
+      const orig = sets.find((s) => !s.korean);
+      if (!orig) throw new Error('이 파일은 한국어 자막뿐입니다. 위치를 맞추려면 원어(작품에서 말하는 언어) 자막이 필요합니다.');
+      sync = orig.cues;
+      let koSet = sets.find((s) => s.korean);
+      if (fk) koSet = parseSubtitle(await readText(fk), fk.name).find((s) => s.korean) || koSet;
+      if (koSet) speak = koSet.cues.map((c) => ({ start: c.start, end: c.end, ko: c.text }));
+      st.done(0, `원어 ${sync.length}줄${koSet ? ' · 한국어 ' + speak.length + '줄' : ''}`);
+    } else if (yt) {
+      if (!youtubeId(yt)) throw new Error('유튜브 주소를 알아보지 못했습니다.');
+      const r = await youtubeLines(yt, { title, onProgress: (sec) => st.now(0, `${fmt(sec)} 까지`) });
+      sync = r.sync; speak = r.speak;
+      st.done(0, `${sync.length}줄`);
+    } else {
+      throw new Error('유튜브 주소나 원어 자막 파일 중 하나가 필요합니다.');
+    }
+
+    at = 1; st.now(1);
+    if (!speak) {
+      const ko = await translate(sync, { title, onProgress: (a, b) => st.now(1, `${a} / ${b}줄`) });
+      speak = sync.map((c, i) => ({ start: c.start, end: c.end, ko: ko[i] }));
+      st.done(1, '번역함');
+    } else st.done(1, '받은 대사 그대로');
+
+    at = 2; st.now(2);
+    await ensureAsr((a, b) => st.now(2, mb(a, b)));
+    st.done(2);
+
+    at = 3; st.now(3);
+    const pack = { id: newId(), title: title || (yt ? '유튜브 ' + youtubeId(yt) : fo.name), lang: $('lang').value, sync, speak, hint: state.photo && state.photo.position_seconds >= 0 ? state.photo.position_seconds : null };
+    savePack(pack);
+    st.done(3);
+    drawPacks();
+    openPack(pack);
+  } catch (e) {
+    st.fail(at);
+    err.textContent = e.message;
+  } finally { $('go').disabled = false; }
+});
+
+// ---------- 재생 ----------
+function show(id) {
+  for (const s of ['home', 'play']) $(s).classList.toggle('hide', s !== id);
+  window.scrollTo(0, 0);
+  id === 'play' ? state.viz.start() : state.viz.stop();
+}
+
+function openPack(pack) {
+  if (!pack) return;
+  state.pack = pack;
+  $('pTitle').textContent = pack.title;
+  $('ko').textContent = ''; $('orig').textContent = '';
+  $('playErr').textContent = '';
+  $('playMsg').textContent = '이어폰을 끼고, 휴대폰을 TV 스피커 가까이에 두세요.';
+  $('clock').textContent = '';
+  setPill('준비', '');
+  state.viz.setState('idle');
+  show('play');
+}
+
+function setPill(text, cls) { const p = $('pill'); if (p.textContent !== text) p.textContent = text; p.className = cls; }
+
+const sp = state.speaker;
+sp.onLine = (c) => {
+  const ko = $('ko');
+  ko.textContent = c ? c.ko : '';
+  ko.classList.remove('in');
+  if (!c) { $('orig').textContent = ''; return; }
+  void ko.offsetWidth; ko.classList.add('in'); // 줄이 바뀔 때마다 떠오르는 움직임
+  const o = state.pack.sync.find((s) => s.end > c.start && s.start < c.end + 0.01);
+  $('orig').textContent = o ? o.text : '';
+};
+function drawRate() {
+  const r = $('rate');
+  sp.rate = +r.value;
+  $('rateV').textContent = sp.rate.toFixed(2).replace(/0$/, '');
+  r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min)) * 100 + '%');
+}
+$('rate').addEventListener('input', drawRate);
+drawRate();
+$('sound').addEventListener('change', () => { sp.sound = $('sound').checked; if (!sp.sound && window.speechSynthesis) speechSynthesis.cancel(); });
+function shift(d) {
+  sp.shift = +(sp.shift + d).toFixed(1);
+  $('shiftMsg').textContent = sp.shift === 0 ? '통역 시각 그대로' : sp.shift < 0 ? `통역을 ${(-sp.shift).toFixed(1)}초 빠르게` : `통역을 ${sp.shift.toFixed(1)}초 늦게`;
+}
+$('earlier').onclick = () => shift(-0.2);
+$('later').onclick = () => shift(+0.2);
+
+const LABEL = { search: ['위치 찾는 중', 'search'], locked: ['통역 중', 'locked'], hold: ['잠시 멈춤', 'hold'] };
+
+async function start() {
+  const errEl = $('playErr');
+  errEl.textContent = '';
+  $('startBtn').disabled = true;
+  sp.warmup(); // 누른 순간에 목소리를 깨워 둔다
+  try {
+    $('playMsg').textContent = '소리 알아듣기를 준비하고 있습니다';
+    const asr = await ensureAsr((a, b) => { $('playMsg').textContent = `소리 알아듣기를 준비하고 있습니다 · ${mb(a, b)}`; });
+    const mic = new Mic();
+    await mic.start();
+    state.mic = mic;
+    state.viz.setAnalyser(mic.analyser);
+    const engine = new Engine({ pack: state.pack, mic, asr, speaker: sp, fromStart: $('fromStart').checked });
+    state.engine = engine;
+    engine.onState = (s) => {
+      const waiting = s.state === 'search' && engine.fromStart && !engine._started;
+      const [text, cls] = LABEL[s.state];
+      setPill(waiting ? '영상을 트세요' : s.state === 'locked' && s.tentative ? '맞춰 보는 중' : text, cls);
+      state.viz.setState(s.state);
+      $('clock').textContent = s.media != null ? fmt(s.media) : '';
+      if (s.state === 'locked' && !s.tentative) $('playMsg').textContent = '';
+      $('diag').textContent = `알아듣기 ${engine.stats.runs}회 · 한 번에 ${(engine.stats.ms / 1000).toFixed(1)}초 · 들은 낱말 ${engine.stats.heard} · 맞은 낱말 ${engine.stats.matched}${engine.error ? ' · 오류 ' + engine.error : ''}`;
+    };
+    engine.start();
+    try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
+    $('playMsg').textContent = $('fromStart').checked ? '이제 영상을 처음부터 트세요.' : '영상을 트세요. 말소리를 몇 초 들으면 위치를 잡습니다.';
+    $('startBtn').classList.add('hide'); $('stopBtn').classList.remove('hide'); $('fromStartRow').classList.add('hide');
+  } catch (e) {
+    $('playMsg').textContent = '';
+    errEl.textContent = /Permission|NotAllowed/i.test(String(e)) ? '마이크를 쓸 수 없습니다. 브라우저에서 마이크를 허용해 주세요.' : '시작하지 못했습니다. ' + e.message;
+  } finally { $('startBtn').disabled = false; }
+}
+
+function stop() {
+  state.engine && state.engine.stop();
+  state.mic && state.mic.stop();
+  state.wake && state.wake.release().catch(() => {});
+  state.engine = null; state.mic = null; state.wake = null;
+  state.viz.setAnalyser(null); state.viz.setState('idle');
+  $('stopBtn').classList.add('hide'); $('startBtn').classList.remove('hide'); $('fromStartRow').classList.remove('hide');
+  setPill('준비', '');
+  $('clock').textContent = '';
+  $('playMsg').textContent = ''; $('diag').textContent = '';
+}
+
+$('startBtn').onclick = start;
+$('stopBtn').onclick = stop;
+$('back').onclick = () => { stop(); drawPacks(); show('home'); };
+
+// ---------- 꾸러미를 주소로 불러오기(점검·시험용): ?pack=<json 주소> ----------
+const q = new URLSearchParams(location.search);
+if (q.get('pack')) {
+  fetch(q.get('pack')).then((r) => r.json()).then((p) => { savePack(p); drawPacks(); openPack(p); }).catch((e) => { $('prepErr').textContent = '꾸러미를 불러오지 못했습니다. ' + e.message; });
+}
