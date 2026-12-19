@@ -4,7 +4,7 @@
 
 const AGREE = 1.2;      // 이 안이면 같은 위치로 본다(초)
 const KEEP = 45;        // 최근 관측을 이만큼만 기억(초)
-const LOST_AFTER = 25;  // 맞는 관측이 이만큼 없으면 놓친 것으로(초)
+const STALE = 12;       // 맞는 관측이 이만큼 없었으면, 다른 위치를 가리키는 강한 관측 하나로도 옮긴다(초)
 
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 
@@ -65,7 +65,7 @@ export class Tracker {
     const same = this.rivals.filter((o) => Math.abs(o.delta - delta) <= AGREE);
     const enough = this.delta == null || this.tentative || this.state !== 'locked'
       ? (strong || same.length >= 2 || (this.tentative && obs.local)) // 못 잡았으면 강한 것 하나·둘 일치, 임시 상태면 근처 대조 하나로
-      : same.length >= 2;              // 잡혀 있으면 둘이 일치해야 옮긴다
+      : (same.length >= 2 || (strong && wall - this.lastGood > STALE)); // 잡혀 있으면 둘이 일치해야 옮긴다 — 한동안 확인이 없었다면 강한 것 하나로도
     if (enough) {
       const was = this.delta;
       this.delta = median(same.map((o) => o.delta));
@@ -108,21 +108,16 @@ export class Tracker {
     this._note(wall, paused ? `소리 돌아옴 — ${gap.toFixed(1)}초 멈췄다 이어 튼 것으로` : '소리 돌아옴 — 계속 흐른 것으로');
   }
 
-  /** 말은 꽤 들렸는데(낱말 8개 이상) 지금 위치 근처와 안 맞았다. 세 번 이어지면 다른 데를 보고 있는 것 — 말을 멈춘다. */
+  /**
+   * 들린 말이 지금 위치와 안 맞았다. 그래도 말을 멈추지 않는다 —
+   * 영화에는 다른 나라 말 장면·노래·소음처럼 자막과 맞춰 볼 수 없는 대목이 길게 있고,
+   * 한 번 맞춘 위치는 영상을 멈추거나 건너뛰지 않는 한 시계만으로 계속 맞기 때문이다.
+   * 실제로 다른 데를 보고 있다면 다른 위치를 가리키는 대조(observe 의 rivals)가 옮겨 준다.
+   */
   miss(wall, nWords) {
-    if (this.state !== 'locked' || nWords < 8) return;
-    if (++this.misses >= 3) {
-      this.state = 'hold';
-      this.misses = 0;
-      this._note(wall, '안 맞음 — 말 멈추고 다시 찾는 중');
-    }
+    if (this.state === 'locked' && nWords >= 8) this.misses++;
   }
 
-  /** 주기적으로 부른다. 오래 못 맞추면 말을 멈춘다. */
-  tick(wall) {
-    if (this.state === 'locked' && this.lastGood != null && wall - this.lastGood > LOST_AFTER) {
-      this.state = 'hold';
-      this._note(wall, '놓침 — 다시 찾는 중');
-    }
-  }
+  /** 주기적으로 부른다(지금은 할 일 없음 — 시간만 지났다고 말을 멈추지 않는다). */
+  tick() {}
 }

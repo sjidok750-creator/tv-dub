@@ -16,6 +16,9 @@ export class Speaker {
     this.shift = 0;      // 통역을 앞당기거나(−) 늦춘다(+) (초)
     this.onLine = null;  // (cue | null)
     this.log = [];       // 시험·점검용: {i, media, wall, rate}
+    this.started = 0;    // 실제로 소리가 나기 시작한 말의 수
+    this.lastError = ''; // 목소리 오류
+    this._keep = [];
   }
 
   setCues(cues) { this.cues = cues; this.next = 0; this.lastMedia = null; }
@@ -30,10 +33,23 @@ export class Speaker {
   /** 사용자가 누른 순간에 한 번 불러 둔다 — 아이폰은 누름 없이 시작한 말을 막는다. */
   warmup() {
     if (!window.speechSynthesis) return;
-    const u = new SpeechSynthesisUtterance(' ');
-    u.volume = 0;
-    speechSynthesis.speak(u);
     this.pickVoice();
+    // 들리는 말로 깨운다 — 목소리가 실제로 나오는지 바로 알 수 있고, 아이폰은 빈 말로는 깨워지지 않을 때가 있다
+    this._speak(this.sound ? '통역을 시작합니다.' : ' ', 1, this.sound ? 1 : 0);
+  }
+
+  // 아이폰에서 안전하게 말하기: 멈춘 상태를 풀고, 앞말을 끊었으면 조금 뒤에 새 말을 건다(끊자마자 걸면 새 말이 사라진다)
+  _speak(text, rate, volume = 1) {
+    const ss = speechSynthesis;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'ko-KR';
+    if (this.voice) u.voice = this.voice;
+    u.rate = rate; u.volume = volume;
+    u.onstart = () => { this.started++; };
+    u.onerror = (e) => { if (e.error !== 'interrupted' && e.error !== 'canceled') this.lastError = e.error || '알 수 없음'; };
+    this._keep.push(u); if (this._keep.length > 6) this._keep.shift(); // 말하는 도중에 치워지지 않게 쥐고 있는다
+    const go = () => { try { ss.resume(); ss.speak(u); } catch (e) { this.lastError = String(e.message || e); } };
+    if (ss.speaking || ss.pending) { ss.cancel(); setTimeout(go, 90); } else go();
   }
 
   _point(media) { // media 뒤에 시작하는 첫 줄로 바늘을 옮긴다
@@ -74,11 +90,6 @@ export class Speaker {
     this.log.push({ i, media: +media.toFixed(2), start: c.start, wall: +wall.toFixed(2), rate: +rate.toFixed(2) });
     this.onLine && this.onLine(c);
     if (!this.sound || !window.speechSynthesis) return;
-    speechSynthesis.cancel(); // 앞 줄이 아직 안 끝났으면 끊고 제 시각을 지킨다
-    const u = new SpeechSynthesisUtterance(c.ko);
-    u.lang = 'ko-KR';
-    if (this.voice) u.voice = this.voice;
-    u.rate = rate;
-    speechSynthesis.speak(u);
+    this._speak(c.ko, rate); // 앞 줄이 아직 안 끝났으면 끊고 제 시각을 지킨다
   }
 }
