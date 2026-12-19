@@ -288,3 +288,9 @@ input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border: 0; bord
 /* 검은 화면: 켜져 있지만 꺼진 것처럼 — 화면 전기를 거의 쓰지 않는다 */
 #dim { position: fixed; inset: 0; z-index: 200; background: #000; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 22vh; cursor: pointer; }
 #dim span { color: rgba(255, 255, 255, .16); font-size: 13px; letter-spacing: .02em; transition: transform 1s; }
+
+/* 작은 화면(통역 자막이 나오는 영상 칸) */
+#miniSlot { width: 64px; height: 36px; border-radius: 8px; overflow: hidden; background: #000; flex: none; box-shadow: 0 0 0 1px var(--hair-2); }
+#miniSlot video, #miniSlot audio { width: 100%; height: 100%; display: block; object-fit: cover; }
+.pill-btn { appearance: none; flex: none; border: 1px solid rgba(255, 181, 71, .5); background: rgba(255, 181, 71, .12); color: var(--amber); font: 650 13.5px var(--sans); padding: 9px 12px; border-radius: 999px; cursor: pointer; }
+.pill-btn:active { transform: scale(.96); }

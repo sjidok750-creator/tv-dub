@@ -31,8 +31,9 @@ const WHY = [
 
 export class LiveDub {
   /** key = 구글 키, mic = 켜진 Mic, title = 보고 있는 작품(알면) */
-  constructor({ key, mic, title = '' }) {
+  constructor({ key, mic, title = '', mount = null }) {
     this.key = key; this.mic = mic; this.title = title;
+    this.mount = mount;    // 작은 화면(영상 칸)을 보여 줄 자리
     this.onState = null;   // ('connecting' | 'listening' | 'speaking' | 'reconnecting')
     this.onText = null;    // ({ko, src})
     this.onError = null;   // (글, 종류)
@@ -72,7 +73,7 @@ export class LiveDub {
     this.route = 'direct';
     try {
       const dest = ctx.createMediaStreamDestination();
-      this.awake = keepAwake(ctx, dest.stream);
+      this.awake = keepAwake(ctx, dest.stream, this.mount);
       const el = this.awake.el;
       this.gain.connect(dest);
       this.el = el; this.route = 'element';
@@ -252,6 +253,7 @@ export class LiveDub {
       if (Object.values(count).some((n) => n >= 3)) { this._breakLoop(); return; }
     }
     if (parts.length > 2) this[which] = parts.slice(-2).join(' ') + (/\s$/.test(this[which]) ? ' ' : ''); // 끝의 빈칸을 지키지 않으면 다음 문장이 붙어 버린다
+    if (this.awake) this.awake.draw(this.ko.trim()); // 작은 창에도 같은 자막을 보여 준다
     this.onText && this.onText({ ko: this.ko.trim(), src: this.src.trim() });
   }
 }

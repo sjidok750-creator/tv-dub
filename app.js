@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 24';
+const VERSION = '12.19 · 25';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -572,7 +572,7 @@ async function startLive(auto) {
     await mic.start({ cancelEcho: !$('earMode').checked });
     state.mic = mic;
     state.viz.setAnalyser(mic.analyser);
-    const live = new LiveDub({ key: getKey(), mic, title: '' });
+    const live = new LiveDub({ key: getKey(), mic, title: '', mount: $('miniSlot') });
     live.gain && (live.gain.gain.value = +$('liveVol').value);
     live.onState = (s) => {
       const [text, cls] = LIVE_LABEL[s] || LIVE_LABEL.connecting;
@@ -664,6 +664,14 @@ function armDim() {
 }
 $('dim').addEventListener('click', wake);
 document.addEventListener('pointerdown', (e) => { if (e.target !== $('dim') && !$('dim').contains(e.target)) armDim(); }, true);
+
+// 작은 창으로 띄우기 — 떠 있는 동안에는 다른 앱을 써도 통역이 따라온다(되는 기기에서)
+$('pipBtn').onclick = async () => {
+  const a = state.live && state.live.awake;
+  if (!a) { $('playMsg').textContent = '통역을 시작한 뒤에 눌러 주세요.'; return; }
+  const ok = await a.float();
+  $('playMsg').textContent = ok ? '작은 창이 떴습니다. 이제 다른 앱을 써도 됩니다.' : '이 기기에서는 작은 창을 띄우지 못했습니다.';
+};
 
 $('earMode').checked = localStorage.getItem('tvdub.ear') === '1';
 $('earMode').addEventListener('change', () => {
