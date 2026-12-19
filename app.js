@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 27';
+const VERSION = '12.19 · 28';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -217,6 +217,8 @@ $('photo').addEventListener('change', async () => {
     const small = await shrink(f);
     const r = await identify(small.data, small.mime);
     state.photo = r;
+    // 바로 통역에도 알려 준다(인물 이름·용어를 맞추는 데 쓴다)
+    if (r.title) { $('liveTitle').value = r.english_title || r.original_title || r.title; localStorage.setItem('tvdub.liveTitle', $('liveTitle').value); }
     const ep = r.episode_label || (r.season > 0 && r.episode > 0 ? `시즌 ${r.season} ${r.episode}화` : '');
     if (r.title) $('title').value = r.title + (ep ? ' ' + ep : '');
     if (r.language) { const code = r.language.slice(0, 2).toLowerCase(); if ([...$('lang').options].some((o) => o.value === code)) $('lang').value = code; }
@@ -573,7 +575,7 @@ async function startLive(auto) {
     state.mic = mic;
     state.viz.setAnalyser(mic.analyser);
     // 목소리: 기본은 정해 둔 목소리 하나(오래 들어도 한결같음). 스위치를 켜면 말하는 사람의 목소리를 따라 한다.
-    const live = new LiveDub({ key: getKey(), mic, title: '', mount: $('miniSlot'), voice: $('mimic').checked ? '' : 'Kore' });
+    const live = new LiveDub({ key: getKey(), mic, mount: $('miniSlot'), voice: $('mimic').checked ? '' : 'Kore', title: $('liveTitle').value.trim() });
     live.gain && (live.gain.gain.value = +$('liveVol').value);
     live.onState = (s) => {
       const [text, cls] = LIVE_LABEL[s] || LIVE_LABEL.connecting;
@@ -613,7 +615,7 @@ async function startLive(auto) {
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 통역 글 ${live.koChars}자 · 받은 음성 ${live.played.toFixed(0)}초 · 끝까지 튼 음성 ${live.ended.toFixed(0)}초 · 소리 장치 ${mic.ctx.state === 'running' ? '정상' : mic.ctx.state}(멈춤 ${live.stalls}회) · 내보내는 길 ${live.route === 'element' ? (live.awake && live.awake.hasVideo ? '영상 칸' : '소리 칸') : '바로'}${live.awake && !live.awake.ok() ? '(멈춤)' : ''} · 다시 이음 ${live.reconnects}회 · 밀림 ${live.behind.toFixed(1)}초(쉼 건너뜀 ${live.skipSec.toFixed(0)}초, 버림 ${live.flushes}회) · 되풀이 끊음 ${live.loops}회 · 목소리 ${live.voice ? '정해 둔 것' : live.voiceRefused ? '따라 하기(정한 목소리 거절됨)' : '따라 하기'} · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다
@@ -673,6 +675,13 @@ $('pipBtn').onclick = async () => {
   const ok = await a.float();
   $('playMsg').textContent = ok ? '작은 창이 떴습니다. 이제 다른 앱을 써도 됩니다.' : '이 기기에서는 작은 창을 띄우지 못했습니다.';
 };
+
+// 보고 있는 작품(선택): 통역 모델에게 알려 주면 이름·용어가 정확해진다. 연결할 때 정해지므로 바꾸면 다시 잇는다.
+$('liveTitle').value = localStorage.getItem('tvdub.liveTitle') || '';
+$('liveTitle').addEventListener('change', () => {
+  localStorage.setItem('tvdub.liveTitle', $('liveTitle').value.trim());
+  if (state.live) { stopLive(); startLive(false); }
+});
 
 $('mimic').checked = localStorage.getItem('tvdub.mimic') === '1';
 $('mimic').addEventListener('change', () => {
