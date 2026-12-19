@@ -21,7 +21,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 25';
+const VERSION = '12.19 · 26';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live', 'awake'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -685,6 +685,32 @@ $('liveBtn').onclick = () => { openLive(); startLive(false); };
 const q = new URLSearchParams(location.search);
 if (q.get('pack')) {
   fetch(q.get('pack')).then((r) => r.json()).then((p) => { savePack(p); drawPacks(); openPack(p); }).catch((e) => { $('prepErr').textContent = '꾸러미를 불러오지 못했습니다. ' + e.message; });
+}
+
+// ---------- 다른 기기로 키 보내기 / 받은 링크에서 키 넣기 ----------
+// 키는 주소의 # 뒤에 싣는다 — 이 부분은 서버로 전송되지 않는다.
+$('shareKeys').onclick = async () => {
+  if (!getKey()) { $('shareMsg').textContent = '보낼 구글 키가 없습니다. 먼저 이 기기에 키를 넣어 주세요.'; return; }
+  const h = new URLSearchParams({ k: getKey() });
+  if (getSubKey()) h.set('s', getSubKey());
+  const url = `${location.origin}${location.pathname}#${h}`;
+  try {
+    if (navigator.share) { await navigator.share({ title: 'TV 통역', text: 'TV 통역 — 이 링크를 열면 키가 저절로 들어갑니다.', url }); $('shareMsg').textContent = '보냈습니다. 다른 기기에서 그 링크를 열면 됩니다.'; }
+    else { await navigator.clipboard.writeText(url); $('shareMsg').textContent = '링크를 복사했습니다. 다른 기기로 보내서 열면 됩니다.'; }
+  } catch { $('shareMsg').textContent = '보내지 않았습니다.'; }
+};
+{
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('k')) {
+    setKey(h.get('k')); $('key').value = getKey();
+    if (h.get('s')) { setSubKey(h.get('s')); $('subKey').value = getSubKey(); }
+    history.replaceState(null, '', location.pathname + location.search); // 주소에서 키를 지운다
+    $('prepErr').textContent = '';
+    const n = document.createElement('p');
+    n.className = 'note good'; n.style.textAlign = 'center';
+    n.textContent = '받은 링크에서 키를 넣었습니다. 바로 쓰시면 됩니다.';
+    $('liveBtn').after(n);
+  }
 }
 
 // ---------- 켤 때 ----------
