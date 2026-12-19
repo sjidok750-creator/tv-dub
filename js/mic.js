@@ -16,49 +16,6 @@ class Tap extends AudioWorkletProcessor {
 registerProcessor('tvdub-tap', Tap);
 `;
 
-/**
- * 소리를 16 kHz 로 낮추는 거름 장치.
- * 그냥 건너뛰거나 평균만 내면 높은 소리가 낮은 소리로 접혀 들어와 말소리가 흐려진다(알아듣기·통역이 나빠진다).
- * 그래서 6.8 kHz 위를 먼저 깎아 낸 뒤(창 씌운 sinc 거름, 95칸) 낮춘다.
- */
-export class Decimator {
-  constructor(rateIn, rateOut = SR) {
-    this.step = rateIn / rateOut;
-    const N = 95, fc = 6800 / rateIn;
-    const h = new Float32Array(N);
-    let sum = 0;
-    for (let n = 0; n < N; n++) {
-      const m = n - (N - 1) / 2;
-      const sinc = m === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * m) / (Math.PI * m);
-      const win = 0.42 - 0.5 * Math.cos((2 * Math.PI * n) / (N - 1)) + 0.08 * Math.cos((4 * Math.PI * n) / (N - 1)); // 블랙먼 창
-      h[n] = sinc * win; sum += h[n];
-    }
-    for (let n = 0; n < N; n++) h[n] /= sum;
-    this.h = h; this.N = N;
-    this.hist = new Float32Array(N);
-    this.w = 0; this.pos = 0;
-  }
-
-  /** 들어온 표본들을 넣고, 16 kHz 표본이 나올 때마다 out(값)을 부른다 */
-  push(f, out) {
-    const { h, N, hist, step } = this;
-    for (let i = 0; i < f.length; i++) {
-      hist[this.w] = f[i];
-      this.w = (this.w + 1) % N;
-      this.pos += 1;
-      if (this.pos >= step) {
-        this.pos -= step;
-        let y = 0, k = this.w; // hist[w] 가 가장 오래된 표본
-        for (let n = 0; n < N; n++) { y += h[n] * hist[k]; k = k + 1 === N ? 0 : k + 1; }
-        out(y);
-      }
-    }
-  }
-}
-
-/** 큰 소리가 깨지지 않게 부드럽게 누른다(작은 소리는 거의 그대로) */
-export const soften = (x) => Math.tanh(x);
-
 export class Mic {
   constructor() {
     this.ring = new Float32Array(KEEP);
@@ -66,9 +23,8 @@ export class Mic {
     this.lastAt = 0;         // 마지막 토막이 온 때(performance.now)
     this.onLevel = null;     // (rms, 끝 시각)
     this._acc = 0; this._accN = 0;
-    this._dec = null;        // 16 kHz 로 낮추는 거름 장치(처음 소리가 올 때 만든다)
-    this._put = (v) => this._write(v);
-    this.B0 = null;     // 실제 시계와 표본 시계의 처음 차이
+    this._sum = 0; this._cnt = 0; this._pos = 0;
+    this.B0 = null;      // 실제 시계와 표본 시계의 처음 차이
     this.slip = 0;       // 그 뒤로 빠진 표본만큼의 시간(초)
     this.gapSample = 0;  // 마지막으로 끊겼던 자리(표본 번호)
     this.gaps = 0;       // 끊긴 횟수
@@ -120,15 +76,15 @@ export class Mic {
     this.ring[this.total % KEEP] = v;
     this.total++;
     if (this.onChunk) { // 바로 통역용: 0.1초(1,600표본)씩 16비트로 모아 넘긴다. 멀리서 들리는 TV 소리는 작으니 알맞게 키운다
-      this._pcm[this._pcmN++] = Math.round(soften(v * this.auto) * 32767); // 키운 소리가 깨지지 않게 부드럽게 누른다
+      const x = v * this.auto;
+      this._pcm[this._pcmN++] = x > 1 ? 32767 : x < -1 ? -32768 : Math.round(x * 32767);
       if (this._pcmN === this._pcm.length) { this.onChunk(this._pcm.slice(0)); this._pcmN = 0; }
     }
     this._acc += v * v;
     if (++this._accN === BLOCK) {
       const r = Math.sqrt(this._acc / BLOCK);
-      // 소리 크기에 맞춰 키우는 배수를 천천히 바꾼다(1~12배, 평소 크기가 0.06 쯤 되게).
-      // 조용한 틈에는 배수를 올리지 않는다 — 올리면 잡음만 커지고, 말이 다시 시작될 때 첫마디가 뭉개진다.
-      if (r > 0.002) this.auto = this.auto * 0.8 + Math.max(1, Math.min(this.maxAuto || 12, 0.06 / r)) * 0.2;
+      // 소리 크기에 맞춰 키우는 배수를 천천히 바꾼다(1~12배, 평소 크기가 0.06 쯤 되게)
+      this.auto = this.auto * 0.8 + Math.max(1, Math.min(this.maxAuto || 12, 0.06 / Math.max(r, 1e-4))) * 0.2;
       this._acc = 0; this._accN = 0;
       if (this.onLevel) this.onLevel(r, this.total / SR + this.slip);
     }
@@ -137,9 +93,16 @@ export class Mic {
   _push(f) {
     this.lastAt = performance.now();
     if (this.step === 1) { for (let i = 0; i < f.length; i++) this._write(f[i]); this._sync(); return; }
-    // 16 kHz 로 낮춘다(높은 소리를 먼저 깎아 낸 뒤 — Decimator)
-    if (!this._dec) this._dec = new Decimator(this.ctx.sampleRate);
-    this._dec.push(f, this._put);
+    // 16 kHz 로 낮춘다: 표본 하나가 될 구간(48 kHz 면 3개)의 평균을 쓴다 — 높은 소리가 접혀 들어오지 않게
+    for (let i = 0; i < f.length; i++) {
+      this._sum += f[i]; this._cnt++;
+      this._pos += 1;
+      if (this._pos >= this.step) {
+        this._pos -= this.step;
+        this._write(this._sum / this._cnt);
+        this._sum = 0; this._cnt = 0;
+      }
+    }
     this._sync();
   }
 

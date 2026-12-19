@@ -1,7 +1,7 @@
 // 전체 흐름: 마이크 → (소리 크기 · 음성 인식) → 자막 대조 → 위치 추적 → 제 시각에 말하기
-import { buildIndex, locate, timedTokens, speechShare } from './match.js?v=36';
-import { Tracker } from './tracker.js?v=36';
-import { SoundGate, QUIET_SEC } from './level.js?v=36';
+import { buildIndex, locate, timedTokens, speechShare } from './match.js?v=37';
+import { Tracker } from './tracker.js?v=37';
+import { SoundGate, QUIET_SEC } from './level.js?v=37';
 
 const WIN = 8;   // 한 번에 인식하는 소리 길이(초)
 const STEP = 4;  // 인식 간격(초) — 인식이 이보다 오래 걸리면 끝나는 대로 이어서 한다

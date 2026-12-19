@@ -2,20 +2,14 @@
 // 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
 // 주고받는 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/live-api/live-translate)의 WebSocket 보기 그대로다.
 
-import { keepAwake } from './awake.js?v=36';
+import { keepAwake } from './awake.js?v=37';
 
 const WS_URL ='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 export const LIVE_MODEL = 'gemini-4-live-translate';
 const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
 
 // 통역 말투 안내(목표 언어로 써야 하고, 통역 방식만 일러 줄 수 있다)
-const GUIDE = [
-  '영화, 드라마, 예능, 뉴스, 유튜브 영상에서 들리는 말을 한국어로 동시통역합니다.',
-  '글을 옮긴 듯한 번역투를 피하고, 한국어 더빙 성우가 말하듯 자연스러운 입말로 옮기세요.',
-  '말하는 속도를 따라갈 수 있게 군말 없이 간결하게 옮기고, 원래 말에 없는 설명을 덧붙이지 마세요.',
-  '친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요.',
-  '사람 이름과 고유 명사는 원래 발음을 살리되, 한국에서 널리 쓰는 표기가 있으면 그것을 따르세요.',
-].join(' ');
+const GUIDE = '영화, 드라마, 유튜브 영상에서 들리는 말을 한국어로 통역합니다. 글을 옮긴 듯한 번역투가 아니라, 한국어 더빙 성우가 말하듯 자연스러운 입말로 옮기세요. 사람 이름과 고유 명사는 원래 발음을 살려 말하세요.';
 
 function toBase64(bytes) {
   let s = '';
@@ -60,9 +54,6 @@ export class LiveDub {
     this.ended = 0;        // 끝까지 튼 음성 길이(초)
     this.stalls = 0;       // 틀려는데 소리 장치가 멈춰 있던 횟수
     this.koChars = 0;      // 받은 한국어 통역 글자 수
-    this.behind = 0;       // 밀림(초)
-    this.skipSec = 0;      // 따라잡느라 건너뛴 쉼(초)
-    this.flushes = 0;      // 너무 밀려 옛말을 버린 횟수
     this._gateUntil = 0;   // 이때까지 마이크를 막는다
     this._nodes = new Set();
     this._stream = '';     // 최근 한국어 통역 글(되풀이를 알아채는 데 쓴다)
@@ -135,7 +126,7 @@ export class LiveDub {
     try { ws = new WebSocket(this.url()); }
     catch (e) { this._fail('통역 서버에 연결하지 못했습니다: ' + e.message); return; }
     ws.onopen = () => {
-      const guide = this.title ? `${GUIDE} 지금 보는 작품은 「${this.title}」입니다. 이 작품의 인물 이름과 용어는 한국에서 통용되는 표기에 맞추세요.` : GUIDE;
+      const guide = this.title ? `${GUIDE} 지금 보는 작품은 「${this.title}」입니다.` : GUIDE;
       ws.send(JSON.stringify({
         setup: {
           model: `models/${LIVE_MODEL}`,
@@ -233,37 +224,24 @@ export class LiveDub {
     const ctx = this.mic.ctx;
     const n = bytes.length >> 1;
     if (!n) return;
-    if (performance.now() < this._gateUntil) return; // 고리를 끊는 동안 온 음성은 틀지 않는다
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const buf = ctx.createBuffer(1, n, OUT_RATE);
     const ch = buf.getChannelData(0);
-    let sq = 0;
-    for (let i = 0; i < n; i++) { const v = dv.getInt16(i * 2, true) / 32768; ch[i] = v; sq += v * v; }
-    const secs = buf.duration;
-    this.got++; this.played += secs;
-    if (ctx.state !== 'running') { this.stalls++; ctx.resume().catch(() => {}); } // 소리 장치가 멈춰 있으면 깨운다
-    const now = ctx.currentTime;
-    // 밀림 = 받아 놓고 아직 틀지 못한 통역 음성의 길이. 한국어가 원래 말보다 길면 조금씩 쌓여 화면보다 점점 늦어진다.
-    this.behind = Math.max(0, this._nextAt - now);
-    // 따라잡기 ①: 밀려 있을 때는 말 사이의 쉼(조용한 토막)을 건너뛴다
-    if (this.behind > 1.0 && Math.sqrt(sq / n) < 0.006) { this.skipSec += secs; return; }
-    // 따라잡기 ②: 그래도 6초 넘게 밀렸으면 줄 서 있는 옛말을 버리고 지금 말로 넘어간다
-    if (this.behind > 6) {
-      for (const old of this._nodes) { if (old._at > now + 0.15) { try { old.stop(); } catch { /* 이미 끝남 */ } this._nodes.delete(old); } }
-      this._nextAt = now + 0.2;
-      this.flushes++;
-    }
+    for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+    if (performance.now() < this._gateUntil) return; // 고리를 끊는 동안 온 음성은 틀지 않는다
     const node = ctx.createBufferSource();
     node.buffer = buf;
     node.connect(this.gain);
     this._nodes.add(node);
+    const secs = buf.duration;
     node.onended = () => { this._nodes.delete(node); this.ended += secs; };
-    if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 줄이 비었으면 지금부터
-    node._at = this._nextAt;
+    if (ctx.state !== 'running') { this.stalls++; ctx.resume().catch(() => {}); } // 소리 장치가 멈춰 있으면 깨운다
+    const now = ctx.currentTime;
+    if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 밀렸으면 지금부터
     node.start(this._nextAt);
-    this._nextAt += secs;
+    this._nextAt += buf.duration;
+    this.got++; this.played += buf.duration;
     this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now) * 1000 - 200);
-
   }
 
   // 글자(원어·한국어)는 조금씩 온다 — 한 차례 말이 끝나면 새로 쓰고, 너무 길어지면 앞을 덜어 낸다

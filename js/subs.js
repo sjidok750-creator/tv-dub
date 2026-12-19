@@ -1,7 +1,7 @@
 // 영화·시리즈 자막을 알아서 받아 온다.
 //  1) 작품의 IMDb 번호 — 사진·이름을 본 Gemini 가 알려 주고(prep.js), 못 믿겠으면 위키데이터로 다시 찾는다
 //  2) 자막 찾기·받기 — Wyzie Subs(무료 키: 하루 1,000번, Gmail 로 받음). 키는 이 기기에만 저장된다.
-import { parseSubtitle } from './cues.js?v=36';
+import { parseSubtitle } from './cues.js?v=37';
 
 const WYZIE = 'https://sub.wyzie.io';
 const WIKI = 'https://www.wikidata.org/w/api.php';
