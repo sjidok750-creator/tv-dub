@@ -45,6 +45,11 @@ export class LiveDub {
     this._nextAt = 0;      // 다음 음성 토막을 틀 시각(소리 장치 시계)
     this._retry = 0;
     this._lastAudioAt = 0;
+    this.onHint = null;    // ('loop') 같은 말이 되풀이돼 끊었다
+    this.loops = 0;        // 되풀이를 끊은 횟수
+    this._gateUntil = 0;   // 이때까지 마이크를 막는다
+    this._nodes = new Set();
+    this._stream = '';     // 최근 한국어 통역 글(되풀이를 알아채는 데 쓴다)
   }
 
   url() {
@@ -148,10 +153,23 @@ export class LiveDub {
     this.onError && this.onError(text, kind || '');
   }
 
+  // 같은 말이 되풀이되면(통역 소리가 마이크로 되돌아와 다시 통역되는 고리) 잠깐 마이크를 막고 틀던 소리를 끊는다
+  _breakLoop() {
+    this.loops++;
+    this._gateUntil = performance.now() + 3000;
+    for (const n of this._nodes) { try { n.stop(); } catch { /* 이미 끝남 */ } }
+    this._nodes.clear();
+    this._nextAt = 0;
+    this._stream = '';
+    this.ko = ''; this.src = '';
+    this.onHint && this.onHint('loop');
+  }
+
   // 마이크가 준 0.1초 토막(16 kHz 16비트)을 보낸다
   _send(pcm) {
     const ws = this.ws;
     if (!this.ready || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (performance.now() < this._gateUntil) pcm = new Int16Array(pcm.length); // 고리를 끊는 동안은 무음을 보낸다(연결은 살려 둔다)
     ws.send(JSON.stringify({
       realtimeInput: { audio: { data: toBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)), mimeType: 'audio/pcm;rate=16000' } },
     }));
@@ -167,9 +185,12 @@ export class LiveDub {
     const buf = ctx.createBuffer(1, n, OUT_RATE);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+    if (performance.now() < this._gateUntil) return; // 고리를 끊는 동안 온 음성은 틀지 않는다
     const node = ctx.createBufferSource();
     node.buffer = buf;
     node.connect(this.gain);
+    this._nodes.add(node);
+    node.onended = () => this._nodes.delete(node);
     const now = ctx.currentTime;
     if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 밀렸으면 지금부터
     node.start(this._nextAt);
@@ -180,14 +201,20 @@ export class LiveDub {
 
   // 글자(원어·한국어)는 조금씩 온다 — 한 차례 말이 끝나면 새로 쓰고, 너무 길어지면 앞을 덜어 낸다
   _text(which, piece) {
+    if (performance.now() < this._gateUntil) return;
     if (this._turnEnd && which === 'ko') { this.ko = ''; this.src = ''; this._turnEnd = false; }
     this[which] = (this[which] + piece).replace(/\s+/g, ' ');
-    const max = which === 'ko' ? 90 : 160;
-    if (this[which].length > max) {
-      const cut = this[which].slice(-max);
-      const sp = cut.indexOf(' ');
-      this[which] = sp > 0 && sp < 30 ? cut.slice(sp + 1) : cut;
+    // 화면에는 마지막 두 문장만 보여 준다
+    const parts = this[which].split(/(?<=[.?!。？！…])\s+/).filter(Boolean);
+    if (which === 'ko') {
+      // 최근에 끝난 문장 여섯 개 가운데 같은 문장이 세 번 나오면 되풀이(고리)로 본다
+      this._stream = (this._stream + piece).replace(/\s+/g, ' ').slice(-700);
+      const done = this._stream.split(/(?<=[.?!。？！…])\s+/).slice(0, -1).slice(-6).map((s) => s.replace(/[^\p{L}\p{N}]+/gu, ''));
+      const count = {};
+      for (const s of done) if (s.length >= 6) count[s] = (count[s] || 0) + 1;
+      if (Object.values(count).some((n) => n >= 3)) { this._breakLoop(); return; }
     }
+    if (parts.length > 2) this[which] = parts.slice(-2).join(' ') + (/\s$/.test(this[which]) ? ' ' : ''); // 끝의 빈칸을 지키지 않으면 다음 문장이 붙어 버린다
     this.onText && this.onText({ ko: this.ko.trim(), src: this.src.trim() });
   }
 }

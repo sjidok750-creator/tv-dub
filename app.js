@@ -20,7 +20,7 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 18';
+const VERSION = '12.19 · 19';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
   ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
@@ -550,7 +550,7 @@ async function startLive(auto) {
   $('playMsg').textContent = '마이크를 켜고 있습니다';
   try {
     const mic = new Mic();
-    await mic.start();
+    await mic.start({ cancelEcho: true }); // 통역 소리가 마이크로 되돌아오는 것을 기기가 지워 주게 한다
     state.mic = mic;
     state.viz.setAnalyser(mic.analyser);
     const live = new LiveDub({ key: getKey(), mic, title: '' });
@@ -567,6 +567,7 @@ async function startLive(auto) {
       $('orig').textContent = src;
       if (ko) $('playMsg').textContent = '';
     };
+    live.onHint = () => { $('playMsg').textContent = '통역 소리가 마이크로 되돌아와 같은 말이 되풀이되어 잠깐 끊었습니다. 이어폰을 끼거나 통역 소리를 줄이면 깨끗해집니다.'; };
     live.onError = (text, kind) => {
       stopLive();
       errEl.textContent = text;
@@ -578,7 +579,7 @@ async function startLive(auto) {
     const t0 = Date.now();
     state.liveTimer = setInterval(() => {
       $('clock').textContent = fmt((Date.now() - t0) / 1000);
-      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 받은 통역 음성 ${live.played.toFixed(0)}초 · 다시 이음 ${live.reconnects}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 받은 통역 음성 ${live.played.toFixed(0)}초 · 다시 이음 ${live.reconnects}회 · 되풀이 끊음 ${live.loops}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
     }, 500);
     try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
     if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다

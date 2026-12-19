@@ -33,10 +33,17 @@ export class Mic {
     this.auto = 1;       // 바로 통역으로 보낼 때 소리를 키우는 배수
   }
 
-  async start() {
+  /**
+   * cancelEcho = 이 기기가 스스로 내는 소리(통역 음성)를 마이크 소리에서 지워 달라고 한다.
+   * 바로 통역에서 쓴다 — 지우지 않으면 통역 소리를 다시 듣고 또 통역하는 고리가 생긴다.
+   */
+  async start({ cancelEcho = false } = {}) {
     this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+      audio: cancelEcho
+        ? { echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1 }
+        : { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
     });
+    this.maxAuto = cancelEcho ? 4 : 12; // 기기가 이미 소리를 키워 주면 여기서는 조금만 더 키운다
     const AC = window.AudioContext || window.webkitAudioContext;
     // 소리 장치의 속도를 바꾸라고 요구하지 않는다 — 기기 기본 속도(보통 48 kHz)로 받아 여기서 16 kHz 로 낮춘다.
     // (아이폰은 16 kHz 로 맞춘 장치에 마이크를 물리면 소리가 비거나 깨져 들어올 수 있다.)
@@ -77,7 +84,7 @@ export class Mic {
     if (++this._accN === BLOCK) {
       const r = Math.sqrt(this._acc / BLOCK);
       // 소리 크기에 맞춰 키우는 배수를 천천히 바꾼다(1~12배, 평소 크기가 0.06 쯤 되게)
-      this.auto = this.auto * 0.8 + Math.max(1, Math.min(12, 0.06 / Math.max(r, 1e-4))) * 0.2;
+      this.auto = this.auto * 0.8 + Math.max(1, Math.min(this.maxAuto || 12, 0.06 / Math.max(r, 1e-4))) * 0.2;
       this._acc = 0; this._accN = 0;
       if (this.onLevel) this.onLevel(r, this.total / SR + this.slip);
     }
