@@ -60,6 +60,7 @@ export class Engine {
     const got = this.mic.last(WIN);
     if (!got) return;
     if (this._lastEnd != null && got.end - this._lastEnd < STEP) return;
+    if (!got.clean) return; // 마이크가 잠깐 끊긴 자리를 걸친 소리는 쓰지 않는다
     this._lastEnd = got.end;
     // 소리가 아예 없을 때만 건너뛴다. '조용하다'는 판단(gate)에 기대면, 그 판단이 틀렸을 때 영영 알아듣지 않게 된다.
     let sq = 0;
@@ -88,7 +89,7 @@ export class Engine {
     // 마이크 소리가 실제로 들어오고 있는지 지켜본다(아이폰은 다른 소리가 끼어들면 마이크를 말없이 끊을 때가 있다)
     const clock = performance.now();
     if (this.mic.total !== this._seen) { this._seen = this.mic.total; this._seenAt = clock; this.micDead = false; }
-    else if (this._seenAt && clock - this._seenAt > 4000) this.micDead = true;
+    else if (this._seenAt && clock - this._seenAt > 10000) this.micDead = true;
     else if (!this._seenAt) this._seenAt = clock;
     const t = this.tracker;
     t.tick(now);

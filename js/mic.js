@@ -24,6 +24,10 @@ export class Mic {
     this.onLevel = null;     // (rms, 끝 시각)
     this._acc = 0; this._accN = 0;
     this._sum = 0; this._cnt = 0; this._pos = 0;
+    this.B0 = null;      // 실제 시계와 표본 시계의 처음 차이
+    this.slip = 0;       // 그 뒤로 빠진 표본만큼의 시간(초)
+    this.gapSample = 0;  // 마지막으로 끊겼던 자리(표본 번호)
+    this.gaps = 0;       // 끊긴 횟수
   }
 
   async start() {
@@ -65,13 +69,13 @@ export class Mic {
     if (++this._accN === BLOCK) {
       const r = Math.sqrt(this._acc / BLOCK);
       this._acc = 0; this._accN = 0;
-      if (this.onLevel) this.onLevel(r, this.total / SR);
+      if (this.onLevel) this.onLevel(r, this.total / SR + this.slip);
     }
   }
 
   _push(f) {
     this.lastAt = performance.now();
-    if (this.step === 1) { for (let i = 0; i < f.length; i++) this._write(f[i]); return; }
+    if (this.step === 1) { for (let i = 0; i < f.length; i++) this._write(f[i]); this._sync(); return; }
     // 16 kHz 로 낮춘다: 표본 하나가 될 구간(48 kHz 면 3개)의 평균을 쓴다 — 높은 소리가 접혀 들어오지 않게
     for (let i = 0; i < f.length; i++) {
       this._sum += f[i]; this._cnt++;
@@ -82,12 +86,23 @@ export class Mic {
         this._sum = 0; this._cnt = 0;
       }
     }
+    this._sync();
+  }
+
+  // 시계는 실제 시간으로 간다. 마이크 소리가 잠깐 끊겨(다른 소리가 끼어들 때 등) 표본이 빠지면,
+  // 빠진 만큼(slip)을 더해 '그 표본이 실제로 들린 때'를 맞춘다. 끊긴 자리(gapSample)를 걸친 소리는 시각을 믿지 않는다.
+  _sync() {
+    const b = performance.now() / 1000 - this.total / SR;
+    if (this.B0 == null) { this.B0 = b; return; }
+    const slipNow = b - this.B0;
+    if (slipNow - this.slip > 0.35) { this.slip = slipNow; this.gapSample = this.total; this.gaps++; }
+    else this.slip += (slipNow - this.slip) * 0.02;
   }
 
   /** 지금 시각(초) — 소리 기준 */
   now() {
-    const extra = this.lastAt ? Math.min(0.25, (performance.now() - this.lastAt) / 1000) : 0;
-    return this.total / SR + extra;
+    if (this.B0 == null) return 0;
+    return performance.now() / 1000 - this.B0; // 실제 시간 — 마이크 소리가 잠깐 끊겨도 시계는 멈추지 않는다
   }
 
   /** 최근 sec 초의 소리와 그 끝 시각. 아직 그만큼 안 모였으면 null */
@@ -97,6 +112,7 @@ export class Mic {
     const out = new Float32Array(n);
     const end = this.total;
     for (let i = 0; i < n; i++) out[i] = this.ring[(end - n + i) % KEEP];
-    return { audio: out, end: end / SR };
+    // clean = 이 구간 안에 끊긴 자리가 없다(있으면 낱말 시각을 믿을 수 없다)
+    return { audio: out, end: end / SR + this.slip, clean: end - n >= this.gapSample };
   }
 }
