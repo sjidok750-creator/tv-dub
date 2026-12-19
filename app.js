@@ -1,6 +1,6 @@
 // 화면과 흐름. 부품은 js/ 아래.
 import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
-import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js?v=3';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
 import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
@@ -14,6 +14,27 @@ const icon = (name) => `<svg class="i"><use href="#i-${name}"/></svg>`;
 
 const state = { photo: null, pack: null, asr: null, mic: null, engine: null, speaker: new Speaker(), wake: null, viz: new Viz($('viz')) };
 window.__tvdub = state; // 점검·시험용
+
+// ---------- 새 판 확인 ----------
+// 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
+// 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
+const VERSION = '12.19 · 4';
+const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
+  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz'].map((n) => `./js/${n}.js`)];
+for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
+async function checkUpdate() {
+  if (state.engine) return;
+  try {
+    const { v } = await (await fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })).json();
+    if (!v || v === VERSION) return;
+    if (sessionStorage.getItem('tvdub.tried') === v) return; // 한 번 해 봤는데도 그대로면 되풀이하지 않는다
+    sessionStorage.setItem('tvdub.tried', v);
+    await Promise.all(FILES.map((f) => fetch(f, { cache: 'reload' }).catch(() => {})));
+    location.reload();
+  } catch { /* 인터넷이 없으면 지금 판 그대로 */ }
+}
+checkUpdate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkUpdate(); });
 
 // ---------- 설정 서랍 ----------
 const sheet = $('sheet');
