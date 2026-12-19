@@ -31,13 +31,19 @@ async function ask(body) {
   } catch (e) {
     throw new Error('구글에 닿지 못했습니다(인터넷 또는 브라우저 차단): ' + e.message);
   }
-  const j = await r.json().catch(() => null);
+  const raw = await r.text().catch(() => '');
+  let j = null;
+  try { j = JSON.parse(raw); } catch { /* JSON 이 아닌 답 */ }
   if (!r.ok) {
-    const code = j && j.error && j.error.code;
-    const err = new Error(WHY[code] || `구글이 거절했습니다(${r.status} ${code || ''}): ${(j && j.error && j.error.message) || ''}`);
+    const e0 = Array.isArray(j) ? j[0] : j;
+    const eo = (e0 && e0.error) || e0 || {};
+    const code = typeof eo.code === 'string' ? eo.code : (eo.status || '');
+    const why = eo.message || raw.slice(0, 300) || '이유를 알려 주지 않았습니다';
+    const err = new Error(WHY[code] || `구글이 거절했습니다(${r.status}${code ? ' ' + code : ''}): ${why}`);
     err.status = r.status; err.code = code;
     throw err;
   }
+  if (!j) throw new Error('구글 답을 읽지 못했습니다.');
   const text = (j.steps || [])
     .filter((s) => s.type === 'model_output')
     .flatMap((s) => s.content || [])
@@ -46,10 +52,30 @@ async function ask(body) {
   return text;
 }
 
+// 글 속에서 JSON 만 골라 읽는다(앞뒤 설명·코드 울타리가 붙어 와도)
+function parseLoose(text) {
+  const t = String(text).replace(/```(?:json)?/gi, '').trim();
+  try { return JSON.parse(t); } catch { /* 아래에서 다시 */ }
+  const a = t.search(/[[{]/);
+  const b = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
+  if (a >= 0 && b > a) return JSON.parse(t.slice(a, b + 1));
+  throw new Error('JSON 없음');
+}
+
 async function askJson(body, schema) {
-  const text = await ask({ ...body, response_format: { type: 'text', mime_type: 'application/json', schema } });
-  try { return JSON.parse(text); }
-  catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류).'); }
+  let text;
+  try {
+    text = await ask({ ...body, response_format: { type: 'text', mime_type: 'application/json', schema } });
+  } catch (e) {
+    if (e.status !== 400) throw e;
+    // 답 형식 지정을 구글이 받아 주지 않을 때: 형식을 글로 일러 주고 다시 묻는다
+    const hint = '\n\nAnswer with ONLY one JSON value, no markdown and no explanation, matching this JSON Schema:\n' + JSON.stringify(schema);
+    const input = typeof body.input === 'string' ? body.input + hint : [...body.input, { type: 'text', text: hint }];
+    try { text = await ask({ ...body, input }); }
+    catch (e2) { e2.message += ' (형식 지정 없이 다시 물어도 같음 — 처음 거절: ' + e.message + ')'; throw e2; }
+  }
+  try { return parseLoose(text); }
+  catch { throw new Error('구글 답을 읽지 못했습니다(형식 오류): ' + String(text).slice(0, 120)); }
 }
 
 const WORK_FIELDS = 'kind: "youtube" if it is a YouTube video, "movie", "series", "broadcast" for live TV/news/sports, else "unknown". title: the title exactly as shown or as you recognise it. original_title: the official original-language title as listed on IMDb (e.g. "From", "Money Heist" -> "La casa de papel"); "" if unsure. year: first release year, -1 if unsure. season and episode: integers for a series episode, -1 if not shown or not a series. episode_label: season/episode as text for display, e.g. "시즌 1: 1화", else "". language: BCP-47 code of the language SPOKEN in the content (e.g. "en", "ja"). imdb_id: the IMDb id of the movie or of the SERIES (not the episode), like "tt0133093" - only if you are certain, otherwise "". channel: uploader/channel/network if known, else "".';
@@ -57,29 +83,31 @@ const WORK_SCHEMA = {
   type: 'object',
   properties: {
     kind: { type: 'string', enum: ['youtube', 'movie', 'series', 'broadcast', 'unknown'] },
-    title: { type: 'string' }, original_title: { type: 'string' }, year: { type: 'integer' },
-    season: { type: 'integer' }, episode: { type: 'integer' }, episode_label: { type: 'string' },
+    title: { type: 'string' }, original_title: { type: 'string' }, year: { type: 'number' },
+    season: { type: 'number' }, episode: { type: 'number' }, episode_label: { type: 'string' },
     language: { type: 'string' }, imdb_id: { type: 'string' }, channel: { type: 'string' },
     position_seconds: { type: 'number' },
   },
   required: ['kind', 'title', 'original_title', 'year', 'season', 'episode', 'language', 'imdb_id', 'position_seconds'],
 };
 
+const tidyWork = (w) => { for (const k of ['year', 'season', 'episode']) w[k] = Number.isFinite(+w[k]) ? Math.round(+w[k]) : -1; w.position_seconds = Number.isFinite(+w.position_seconds) ? +w.position_seconds : -1; for (const k of ['title', 'original_title', 'language', 'imdb_id', 'kind']) w[k] = String(w[k] ?? ''); return w; };
+
 /** 사진(TV·모니터 화면) → 작품 정보 {kind, title, original_title, year, season, episode, episode_label, language, imdb_id, position_seconds} */
 export async function identify(base64, mime) {
-  return askJson({
+  return tidyWork(await askJson({
     input: [
       { type: 'text', text: 'This photo shows a TV or monitor screen playing some video. Identify what is playing. ' + WORK_FIELDS + ' position_seconds: the current playback position in seconds if a progress bar or time code is visible, else -1. Do not guess a title you cannot support from the image; use "" instead.' },
       { type: 'image', data: base64, mime_type: mime },
     ],
-  }, WORK_SCHEMA);
+  }, WORK_SCHEMA));
 }
 
 /** 적어 준 이름(예: "프롬 시즌 1 1화") → 같은 꼴의 작품 정보 */
 export async function lookupWork(text) {
-  return askJson({
+  return tidyWork(await askJson({
     input: 'A person typed this to say which movie or TV episode they are about to watch: "' + String(text).replace(/"/g, "'") + '". Work out which title it is. ' + WORK_FIELDS + ' position_seconds: -1.',
-  }, WORK_SCHEMA);
+  }, WORK_SCHEMA));
 }
 
 const DUB_RULES = `Write Korean DUBBING lines: natural spoken Korean as a voice actor would say it, not a literal translation.
@@ -90,7 +118,7 @@ const DUB_RULES = `Write Korean DUBBING lines: natural spoken Korean as a voice 
 
 const LINES_SCHEMA = {
   type: 'array',
-  items: { type: 'object', properties: { i: { type: 'integer' }, ko: { type: 'string' } }, required: ['i', 'ko'] },
+  items: { type: 'object', properties: { i: { type: 'number' }, ko: { type: 'string' } }, required: ['i', 'ko'] },
 };
 
 /** 원어 자막 → 한국어 더빙 대사. cues = [{start, end, text}], 반환 = 같은 길이의 ko 배열 */
@@ -107,7 +135,7 @@ export async function translate(cues, { title = '', onProgress } = {}) {
       system_instruction: DUB_RULES,
       input: `Title: ${title || '(unknown)'}\nTranslate every item. "sec" is the time available for the line. Return one object per item with the same "i".\n${JSON.stringify(part)}`,
     }, LINES_SCHEMA);
-    for (const o of out) if (o.i >= a && o.i < a + SIZE) ko[o.i] = String(o.ko || '').trim();
+    for (const o of out) { const i = Math.round(+o.i); if (i >= a && i < a + SIZE) ko[i] = String(o.ko || '').trim(); }
     onProgress && onProgress(Math.min(cues.length, a + SIZE), cues.length);
   }
   return ko;

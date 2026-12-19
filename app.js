@@ -1,6 +1,6 @@
 // 화면과 흐름. 부품은 js/ 아래.
 import { parseSubtitle, savePack, loadPack, removePack, listPacks, newId, speakable, plainOrig, alignTo, shiftCues } from './js/cues.js';
-import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js';
+import { identify, lookupWork, translate, youtubeLines, youtubeId, getKey, setKey } from './js/prep.js?v=3';
 import { fetchSubtitles, findImdb, splitEpisode, sameWork, getSubKey, setSubKey } from './js/subs.js';
 import { Asr, MODELS } from './js/asr.js';
 import { Mic } from './js/mic.js';
