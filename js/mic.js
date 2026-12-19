@@ -28,6 +28,9 @@ export class Mic {
     this.slip = 0;       // 그 뒤로 빠진 표본만큼의 시간(초)
     this.gapSample = 0;  // 마지막으로 끊겼던 자리(표본 번호)
     this.gaps = 0;       // 끊긴 횟수
+    this.onChunk = null; // (Int16Array 1,600개 = 0.1초)
+    this._pcm = new Int16Array(SR / 10); this._pcmN = 0;
+    this.auto = 1;       // 바로 통역으로 보낼 때 소리를 키우는 배수
   }
 
   async start() {
@@ -65,9 +68,16 @@ export class Mic {
   _write(v) {
     this.ring[this.total % KEEP] = v;
     this.total++;
+    if (this.onChunk) { // 바로 통역용: 0.1초(1,600표본)씩 16비트로 모아 넘긴다. 멀리서 들리는 TV 소리는 작으니 알맞게 키운다
+      const x = v * this.auto;
+      this._pcm[this._pcmN++] = x > 1 ? 32767 : x < -1 ? -32768 : Math.round(x * 32767);
+      if (this._pcmN === this._pcm.length) { this.onChunk(this._pcm.slice(0)); this._pcmN = 0; }
+    }
     this._acc += v * v;
     if (++this._accN === BLOCK) {
       const r = Math.sqrt(this._acc / BLOCK);
+      // 소리 크기에 맞춰 키우는 배수를 천천히 바꾼다(1~12배, 평소 크기가 0.06 쯤 되게)
+      this.auto = this.auto * 0.8 + Math.max(1, Math.min(12, 0.06 / Math.max(r, 1e-4))) * 0.2;
       this._acc = 0; this._accN = 0;
       if (this.onLevel) this.onLevel(r, this.total / SR + this.slip);
     }

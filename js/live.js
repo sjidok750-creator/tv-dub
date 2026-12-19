@@ -1,0 +1,193 @@
+// 바로 통역: 들리는 소리를 그대로 구글의 통역 전용 모델(gemini-4-live-translate, 무료 등급)에 흘려보내고,
+// 돌아오는 한국어 음성을 곧바로 튼다. 미리 준비할 것이 없다.
+// 주고받는 형식은 2026-12-19 공식 문서(aistudio.google.com/docs/live-api/live-translate)의 WebSocket 보기 그대로다.
+
+const WS_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+export const LIVE_MODEL = 'gemini-4-live-translate';
+const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
+
+// 통역 말투 안내(목표 언어로 써야 하고, 통역 방식만 일러 줄 수 있다)
+const GUIDE = '영화, 드라마, 유튜브 영상에서 들리는 말을 한국어로 통역합니다. 글을 옮긴 듯한 번역투가 아니라, 한국어 더빙 성우가 말하듯 자연스러운 입말로 옮기세요. 사람 이름과 고유 명사는 원래 발음을 살려 말하세요.';
+
+function toBase64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function fromBase64(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+const WHY = [
+  [/api key not valid|api_key_invalid|invalid api key|unauthenticated/i, '구글 키가 맞지 않습니다. 설정에서 구글 키를 다시 붙여 넣어 주세요.', 'badKey'],
+  [/quota|resource_exhausted|rate limit/i, '오늘 무료 통역 한도를 다 썼거나 잠깐 몰렸습니다. 잠시 뒤 다시 해 주세요.', 'quota'],
+  [/not found|not supported|permission/i, '이 구글 키로는 통역 모델을 쓸 수 없습니다.', 'denied'],
+];
+
+export class LiveDub {
+  /** key = 구글 키, mic = 켜진 Mic, title = 보고 있는 작품(알면) */
+  constructor({ key, mic, title = '' }) {
+    this.key = key; this.mic = mic; this.title = title;
+    this.onState = null;   // ('connecting' | 'listening' | 'speaking' | 'reconnecting')
+    this.onText = null;    // ({ko, src})
+    this.onError = null;   // (글, 종류)
+    this.running = false;
+    this.ws = null;        // 지금 쓰는 연결
+    this.ready = false;    // 설정이 끝나 소리를 보내도 되는가
+    this.sent = 0;         // 보낸 소리 토막 수
+    this.got = 0;          // 받은 음성 토막 수
+    this.played = 0;       // 튼 음성 길이(초)
+    this.reconnects = 0;
+    this.ko = ''; this.src = '';
+    this._nextAt = 0;      // 다음 음성 토막을 틀 시각(소리 장치 시계)
+    this._retry = 0;
+    this._lastAudioAt = 0;
+  }
+
+  url() {
+    const base = localStorage.getItem('tvdub.liveapi') || WS_URL;
+    return `${base}?key=${encodeURIComponent(this.key)}`;
+  }
+
+  start() {
+    this.running = true;
+    const ctx = this.mic.ctx;
+    this.gain = ctx.createGain();
+    this.gain.gain.value = 1;
+    this.gain.connect(ctx.destination);
+    this.mic.onChunk = (pcm) => this._send(pcm);
+    this._connect();
+    this._watch = setInterval(() => {
+      if (!this.running) return;
+      const speaking = performance.now() - this._lastAudioAt < 900;
+      this._state(!this.ready ? (this.reconnects || this._retry ? 'reconnecting' : 'connecting') : speaking ? 'speaking' : 'listening');
+    }, 200);
+  }
+
+  stop() {
+    this.running = false;
+    clearInterval(this._watch);
+    this.mic.onChunk = null;
+    const ws = this.ws;
+    this.ws = null; this.ready = false;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try { ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); } catch { /* 이미 닫힘 */ }
+      try { ws.close(1000, 'Done'); } catch { /* 이미 닫힘 */ }
+    }
+    try { this.gain && this.gain.disconnect(); } catch { /* 이미 끊김 */ }
+  }
+
+  _state(s) { if (s !== this.state) { this.state = s; this.onState && this.onState(s); } }
+
+  _connect() {
+    if (!this.running) return;
+    let ws;
+    try { ws = new WebSocket(this.url()); }
+    catch (e) { this._fail('통역 서버에 연결하지 못했습니다: ' + e.message); return; }
+    ws.onopen = () => {
+      const guide = this.title ? `${GUIDE} 지금 보는 작품은 「${this.title}」입니다.` : GUIDE;
+      ws.send(JSON.stringify({
+        setup: {
+          model: `models/${LIVE_MODEL}`,
+          systemInstruction: { parts: [{ text: guide }] },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            translationConfig: { targetLanguageCode: 'ko', echoTargetLanguage: false },
+          },
+        },
+      }));
+    };
+    ws.onmessage = async (event) => {
+      let msg;
+      try { msg = JSON.parse(typeof event.data === 'string' ? event.data : await event.data.text()); }
+      catch { return; }
+      if (msg.setupComplete) {
+        const old = this.ws;
+        this.ws = ws; this.ready = true; this._retry = 0;
+        if (old && old !== ws && old.readyState === WebSocket.OPEN) { try { old.close(1000, 'Replaced'); } catch { /* 이미 닫힘 */ } }
+        return;
+      }
+      if (msg.goAway) { // 곧 끊긴다는 예고(60분 한도 등) — 새 연결을 먼저 열어 두고 갈아탄다
+        this.reconnects++;
+        this._connect();
+        return;
+      }
+      const c = msg.serverContent;
+      if (!c) return;
+      if (c.inputTranscription && c.inputTranscription.text) this._text('src', c.inputTranscription.text);
+      if (c.outputTranscription && c.outputTranscription.text) this._text('ko', c.outputTranscription.text);
+      for (const part of (c.modelTurn && c.modelTurn.parts) || []) {
+        if (part.inlineData && part.inlineData.data) this._play(fromBase64(part.inlineData.data));
+      }
+      if (c.turnComplete || c.generationComplete) this._turnEnd = true;
+    };
+    ws.onerror = () => { /* onclose 에서 처리 */ };
+    ws.onclose = (event) => {
+      if (ws !== this.ws && this.ws) return; // 갈아타고 닫은 옛 연결
+      if (!this.running) return;
+      this.ready = false; this.ws = null;
+      const reason = String(event.reason || '');
+      const hit = WHY.find(([re]) => re.test(reason));
+      if (hit) { this._fail(hit[1], hit[2]); return; }
+      if (this._retry >= 5) { this._fail(`통역 서버와 연결이 자꾸 끊깁니다(${event.code}${reason ? ' ' + reason : ''}). 잠시 뒤 다시 해 주세요.`); return; }
+      // 그 밖의 끊김(잠깐의 인터넷 문제, 서버 쪽 정리)은 조금 쉬었다 다시 잇는다
+      this._retry++; this.reconnects++;
+      setTimeout(() => this._connect(), Math.min(4000, 400 * this._retry));
+    };
+  }
+
+  _fail(text, kind) {
+    this.running = false;
+    clearInterval(this._watch);
+    this.mic.onChunk = null;
+    this.onError && this.onError(text, kind || '');
+  }
+
+  // 마이크가 준 0.1초 토막(16 kHz 16비트)을 보낸다
+  _send(pcm) {
+    const ws = this.ws;
+    if (!this.ready || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({
+      realtimeInput: { audio: { data: toBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)), mimeType: 'audio/pcm;rate=16000' } },
+    }));
+    this.sent++;
+  }
+
+  // 돌아온 한국어 음성 토막을 끊김 없이 이어서 튼다
+  _play(bytes) {
+    const ctx = this.mic.ctx;
+    const n = bytes.length >> 1;
+    if (!n) return;
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const buf = ctx.createBuffer(1, n, OUT_RATE);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768;
+    const node = ctx.createBufferSource();
+    node.buffer = buf;
+    node.connect(this.gain);
+    const now = ctx.currentTime;
+    if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 밀렸으면 지금부터
+    node.start(this._nextAt);
+    this._nextAt += buf.duration;
+    this.got++; this.played += buf.duration;
+    this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now) * 1000 - 200);
+  }
+
+  // 글자(원어·한국어)는 조금씩 온다 — 한 차례 말이 끝나면 새로 쓰고, 너무 길어지면 앞을 덜어 낸다
+  _text(which, piece) {
+    if (this._turnEnd && which === 'ko') { this.ko = ''; this.src = ''; this._turnEnd = false; }
+    this[which] = (this[which] + piece).replace(/\s+/g, ' ');
+    const max = which === 'ko' ? 90 : 160;
+    if (this[which].length > max) {
+      const cut = this[which].slice(-max);
+      const sp = cut.indexOf(' ');
+      this[which] = sp > 0 && sp < 30 ? cut.slice(sp + 1) : cut;
+    }
+    this.onText && this.onText({ ko: this.ko.trim(), src: this.src.trim() });
+  }
+}

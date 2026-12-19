@@ -8,6 +8,7 @@ import { Speaker } from './js/speaker.js';
 import { Engine } from './js/engine.js';
 import { Viz } from './js/viz.js';
 import { findYoutube } from './js/yt.js';
+import { LiveDub } from './js/live.js';
 
 const $ = (id) => document.getElementById(id);
 const fmt = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
@@ -19,9 +20,9 @@ window.__tvdub = state; // 점검·시험용
 // ---------- 새 판 확인 ----------
 // 홈 화면에 추가한 앱은 새로 고침 단추가 없다. 켜질 때와 다시 앞으로 나올 때 새 판이 올라왔는지 보고,
 // 올라왔으면 파일을 새로 받아 스스로 다시 연다(통역 중에는 건드리지 않는다).
-const VERSION = '12.19 · 17';
+const VERSION = '12.19 · 18';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './sw.js',
-  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt'].map((n) => `./js/${n}.js`)];
+  ...['asr-worker', 'asr', 'cues', 'engine', 'level', 'match', 'mic', 'prep', 'speaker', 'subs', 'tracker', 'viz', 'yt', 'live'].map((n) => `./js/${n}.js`)];
 for (const el of document.querySelectorAll('.ver')) el.textContent = '판 ' + VERSION;
 // 반환: 'same'(지금이 최신) · 'new'(새 판이 있음) · 'offline'(확인 못 함)
 let latest = ''; // 서버에 올라와 있는 판
@@ -50,19 +51,18 @@ $('updateBtn').onclick = async () => {
 };
 // 켤 때와 다시 앞으로 나올 때 새 판이 있으면 첫 화면 위에 알림 띠를 보여 준다
 async function hintUpdate() {
-  if (state.engine || state.busy) return; // 통역 중이거나 준비 중에는 건드리지 않는다
+  if (state.engine || state.live || state.busy) return; // 통역 중이거나 준비 중에는 건드리지 않는다
   const r = await latestVersion();
   if (r !== 'new') { $('newVer').classList.add('hide'); return; }
   // 새 판은 스스로 받는다 — 같은 판을 두 번 받으려 들지는 않는다(받아도 그대로면 되풀이하지 않고 띠만 보여 준다)
-  if (localStorage.getItem('tvdub.autoUpdate') !== latest && !state.engine && !state.busy) {
+  if (localStorage.getItem('tvdub.autoUpdate') !== latest && !state.engine && !state.live && !state.busy) {
     localStorage.setItem('tvdub.autoUpdate', latest);
     takeUpdate();
-    return;
+    return true; // 곧 다시 열린다 — 다른 일을 시작하지 않게 알린다
   }
   $('newVer').classList.remove('hide');
 }
 $('newVer').onclick = () => { $('newVer').textContent = '새 판을 받는 중입니다'; takeUpdate(); };
-hintUpdate();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) hintUpdate(); });
 
 // ---------- 설정 서랍 ----------
@@ -403,6 +403,8 @@ function show(id) {
 
 function openPack(pack) {
   if (!pack) return;
+  state.mode = 'pack';
+  $('play').classList.remove('live');
   state.pack = pack;
   $('pTitle').textContent = pack.title;
   $('ko').textContent = ''; $('orig').textContent = '';
@@ -506,13 +508,113 @@ function stop() {
   $('voiceBtn').classList.add('hide');
 }
 
-$('startBtn').onclick = () => start(false);
+$('startBtn').onclick = () => (state.mode === 'live' ? startLive(false) : start(false));
 $('voiceBtn').onclick = () => { sp.mode = 'google'; sp.fails = 0; sp.warmup(); $('voiceBtn').classList.add('hide'); };
-$('stopBtn').onclick = stop;
-$('back').onclick = () => { stop(); drawPacks(); show('home'); };
+$('stopBtn').onclick = () => (state.mode === 'live' ? stopLive() : stop());
+$('back').onclick = () => { state.mode === 'live' ? stopLive() : stop(); drawPacks(); show('home'); };
+
+// ---------- 바로 통역 ----------
+const LIVE_LABEL = { connecting: ['연결하는 중', 'search'], listening: ['듣는 중', 'locked'], speaking: ['통역 중', 'locked'], reconnecting: ['다시 잇는 중', 'search'] };
+$('autoLive').checked = localStorage.getItem('tvdub.autoLive') === '1';
+$('autoLive').addEventListener('change', () => localStorage.setItem('tvdub.autoLive', $('autoLive').checked ? '1' : '0'));
+$('liveVol').addEventListener('input', () => {
+  const r = $('liveVol');
+  r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min)) * 100 + '%');
+  if (state.live && state.live.gain) state.live.gain.gain.value = +r.value;
+});
+$('liveVol').dispatchEvent(new Event('input'));
+
+function openLive() {
+  state.mode = 'live';
+  $('play').classList.add('live');
+  $('pTitle').textContent = '바로 통역';
+  $('ko').textContent = ''; $('orig').textContent = '';
+  $('playErr').textContent = ''; $('playMsg').textContent = '';
+  $('clock').textContent = '';
+  setPill('준비', '');
+  state.viz.setState('idle');
+  show('play');
+}
+
+async function startLive(auto) {
+  if (state.live) return;
+  const errEl = $('playErr');
+  errEl.textContent = '';
+  if (!getKey()) {
+    $('playMsg').textContent = '';
+    errEl.textContent = '바로 통역에는 구글 키가 필요합니다. 설정을 열어 두었으니 키를 넣고 「시작」을 눌러 주세요.';
+    openSettings('key');
+    return;
+  }
+  $('startBtn').disabled = true;
+  $('playMsg').textContent = '마이크를 켜고 있습니다';
+  try {
+    const mic = new Mic();
+    await mic.start();
+    state.mic = mic;
+    state.viz.setAnalyser(mic.analyser);
+    const live = new LiveDub({ key: getKey(), mic, title: '' });
+    live.gain && (live.gain.gain.value = +$('liveVol').value);
+    live.onState = (s) => {
+      const [text, cls] = LIVE_LABEL[s] || LIVE_LABEL.connecting;
+      setPill(text, cls);
+      state.viz.setState(s === 'speaking' || s === 'listening' ? 'locked' : 'search');
+      if (s === 'listening' || s === 'speaking') $('playMsg').textContent = live.got ? '' : '영상을 트세요. 말이 들리면 곧바로 통역합니다.';
+    };
+    live.onText = ({ ko, src }) => {
+      const el = $('ko');
+      if (el.textContent !== ko) el.textContent = ko;
+      $('orig').textContent = src;
+      if (ko) $('playMsg').textContent = '';
+    };
+    live.onError = (text, kind) => {
+      stopLive();
+      errEl.textContent = text;
+      if (kind === 'badKey') openSettings('key');
+    };
+    live.start();
+    live.gain.gain.value = +$('liveVol').value;
+    state.live = live;
+    const t0 = Date.now();
+    state.liveTimer = setInterval(() => {
+      $('clock').textContent = fmt((Date.now() - t0) / 1000);
+      $('diag').textContent = `보낸 소리 ${Math.round(live.sent / 10)}초 · 받은 통역 음성 ${live.played.toFixed(0)}초 · 다시 이음 ${live.reconnects}회 · 마이크 끊김 ${mic.gaps}회 · 소리 키움 ${mic.auto.toFixed(1)}배`;
+    }, 500);
+    try { state.wake = await navigator.wakeLock.request('screen'); } catch { /* 화면 켜짐 유지를 못 쓰는 기기 */ }
+    if (localStorage.getItem('tvdub.autoLive') == null) { localStorage.setItem('tvdub.autoLive', '1'); $('autoLive').checked = true; } // 한 번 써 보면, 다음부터는 앱을 열 때 바로 시작한다
+    $('playMsg').textContent = '통역 서버에 연결하고 있습니다';
+    $('startBtn').classList.add('hide'); $('stopBtn').classList.remove('hide');
+  } catch (e) {
+    $('playMsg').textContent = '';
+    if (auto) $('playMsg').textContent = '아래 「시작」을 한 번 눌러 주세요.'; // 저절로 시작하지 못한 것은 오류가 아니다
+    else errEl.textContent = /Permission|NotAllowed/i.test(String(e)) ? '마이크를 쓸 수 없습니다. 마이크를 허용해 주세요.' : '시작하지 못했습니다. ' + e.message;
+  } finally { $('startBtn').disabled = false; }
+}
+
+function stopLive() {
+  clearInterval(state.liveTimer);
+  state.live && state.live.stop();
+  state.mic && state.mic.stop();
+  state.wake && state.wake.release().catch(() => {});
+  state.live = null; state.mic = null; state.wake = null;
+  state.viz.setAnalyser(null); state.viz.setState('idle');
+  $('stopBtn').classList.add('hide'); $('startBtn').classList.remove('hide');
+  setPill('준비', '');
+  $('playMsg').textContent = ''; $('diag').textContent = '';
+}
+
+$('liveBtn').onclick = () => { openLive(); startLive(false); };
+
 
 // ---------- 꾸러미를 주소로 불러오기(점검·시험용): ?pack=<json 주소> ----------
 const q = new URLSearchParams(location.search);
 if (q.get('pack')) {
   fetch(q.get('pack')).then((r) => r.json()).then((p) => { savePack(p); drawPacks(); openPack(p); }).catch((e) => { $('prepErr').textContent = '꾸러미를 불러오지 못했습니다. ' + e.message; });
 }
+
+// ---------- 켤 때 ----------
+// 새 판이 있는지 먼저 보고, 아니면 설정해 둔 대로 바로 통역을 시작한다
+(async () => {
+  if (await hintUpdate()) return;
+  if (!q.get('pack') && localStorage.getItem('tvdub.autoLive') === '1' && getKey() && !state.live && !state.engine) { openLive(); startLive(true); }
+})();
