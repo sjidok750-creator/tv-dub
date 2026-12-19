@@ -9,12 +9,14 @@ export const LIVE_MODEL = 'gemini-4-live-translate';
 const OUT_RATE = 24000; // 돌아오는 음성: 24 kHz 16비트 모노
 
 // 통역 말투 안내(목표 언어로 써야 하고, 통역 방식만 일러 줄 수 있다)
+// 판 28 의 '속도를 따라가게 간결하게'는 직역과 빠른 말을 부추겨 뺐다. 이제 뜻을 살린 의역과 또렷한 말을 청한다.
 const GUIDE = [
-  '영화, 드라마, 예능, 뉴스, 유튜브 영상에서 들리는 말을 한국어로 동시통역합니다.',
-  '글을 옮긴 듯한 번역투를 피하고, 한국어 더빙 성우가 말하듯 자연스러운 입말로 옮기세요.',
-  '말하는 속도를 따라갈 수 있게 군말 없이 간결하게 옮기고, 원래 말에 없는 설명을 덧붙이지 마세요.',
+  '영화, 드라마, 예능, 뉴스, 유튜브 영상의 말을 한국어로 통역합니다.',
+  '낱말을 하나하나 옮기지 말고, 앞뒤 맥락에서 말하는 사람이 전하려는 뜻과 감정을 살려 한국 사람이 실제로 쓰는 말로 의역하세요.',
+  '관용구, 농담, 말장난은 같은 느낌을 주는 한국어 표현으로 바꾸세요.',
   '친한 사이의 대화는 반말로, 강연·뉴스·해설은 존댓말로 옮기세요.',
-  '사람 이름과 고유 명사는 원래 발음을 살리되, 한국에서 널리 쓰는 표기가 있으면 그것을 따르세요.',
+  '또박또박 차분한 속도로 말하세요.',
+  '사람 이름과 고유 명사는 한국에서 널리 쓰는 표기를 따르세요.',
 ].join(' ');
 
 function toBase64(bytes) {
@@ -65,6 +67,15 @@ export class LiveDub {
     this.flushes = 0;      // 너무 밀려 옛말을 버린 횟수
     this._gateUntil = 0;   // 이때까지 마이크를 막는다
     this._nodes = new Set();
+    this._q = [];          // 받아 놓고 아직 소리 장치에 걸지 않은 통역 음성 토막
+    this._qSecs = 0;       // 그 길이(초)
+    this._phrase = 0;      // 구절 번호(긴 쉼마다 하나씩)
+    this._inQuiet = 0;     // 받는 쪽에서 이어진 쉼(초)
+    this._runQuiet = 0;    // 트는 쪽에서 이어진 쉼(초)
+    this.dropSec = 0;      // 너무 밀려 버린 지난 구절(초)
+    this._playingPhrase = -1;
+    this._dropped = [];    // 버린 토막의 구절 번호(시험·점검용)
+    this._played = [];     // 건 토막의 구절 번호(시험·점검용)
     this._stream = '';     // 최근 한국어 통역 글(되풀이를 알아채는 데 쓴다)
   }
 
@@ -106,6 +117,7 @@ export class LiveDub {
     this._connect();
     this._watch = setInterval(() => {
       if (!this.running) return;
+      if (this._q.length) this._pump(); // 줄에 남은 음성이 있으면 건다(소리 끝남 알림이 늦을 때를 대비)
       const speaking = performance.now() - this._lastAudioAt < 900;
       this._state(!this.ready ? (this.reconnects || this._retry ? 'reconnecting' : 'connecting') : speaking ? 'speaking' : 'listening');
     }, 200);
@@ -114,6 +126,7 @@ export class LiveDub {
   stop() {
     this.running = false;
     clearInterval(this._watch);
+    this._q = []; this._qSecs = 0;
     this.mic.onChunk = null;
     const ws = this.ws;
     this.ws = null; this.ready = false;
@@ -211,6 +224,7 @@ export class LiveDub {
     this._gateUntil = performance.now() + 3000;
     for (const n of this._nodes) { try { n.stop(); } catch { /* 이미 끝남 */ } }
     this._nodes.clear();
+    this._q = []; this._qSecs = 0;
     this._nextAt = 0;
     this._stream = '';
     this.ko = ''; this.src = '';
@@ -229,6 +243,9 @@ export class LiveDub {
   }
 
   // 돌아온 한국어 음성 토막을 끊김 없이 이어서 튼다
+  // 받은 통역 음성 토막을 줄에 세운다. 실제로 틀 때는 _pump 가 조금씩 앞당겨 건다.
+  // (판 28 의 '밀리면 조용한 토막 건너뛰기'는 낱말 속 자음·끝소리까지 잘라 — 실제 한국어 음성의 약 11% —
+  //  말이 빨라지고 발음이 뭉개졌다. 이제 낱말 안은 절대 건드리지 않는다.)
   _play(bytes) {
     const ctx = this.mic.ctx;
     const n = bytes.length >> 1;
@@ -239,31 +256,53 @@ export class LiveDub {
     const ch = buf.getChannelData(0);
     let sq = 0;
     for (let i = 0; i < n; i++) { const v = dv.getInt16(i * 2, true) / 32768; ch[i] = v; sq += v * v; }
+    if (n <= 2 && sq === 0) return; // 말이 시작되기 전에 오는 아주 작은 빈 토막(공식 문서 권고대로 버린다)
     const secs = buf.duration;
     this.got++; this.played += secs;
     if (ctx.state !== 'running') { this.stalls++; ctx.resume().catch(() => {}); } // 소리 장치가 멈춰 있으면 깨운다
-    const now = ctx.currentTime;
-    // 밀림 = 받아 놓고 아직 틀지 못한 통역 음성의 길이. 한국어가 원래 말보다 길면 조금씩 쌓여 화면보다 점점 늦어진다.
-    this.behind = Math.max(0, this._nextAt - now);
-    // 따라잡기 ①: 밀려 있을 때는 말 사이의 쉼(조용한 토막)을 건너뛴다
-    if (this.behind > 1.0 && Math.sqrt(sq / n) < 0.006) { this.skipSec += secs; return; }
-    // 따라잡기 ②: 그래도 6초 넘게 밀렸으면 줄 서 있는 옛말을 버리고 지금 말로 넘어간다
-    if (this.behind > 6) {
-      for (const old of this._nodes) { if (old._at > now + 0.15) { try { old.stop(); } catch { /* 이미 끝남 */ } this._nodes.delete(old); } }
-      this._nextAt = now + 0.2;
-      this.flushes++;
-    }
-    const node = ctx.createBufferSource();
-    node.buffer = buf;
-    node.connect(this.gain);
-    this._nodes.add(node);
-    node.onended = () => { this._nodes.delete(node); this.ended += secs; };
-    if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 줄이 비었으면 지금부터
-    node._at = this._nextAt;
-    node.start(this._nextAt);
-    this._nextAt += secs;
-    this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now) * 1000 - 200);
+    const quiet = Math.sqrt(sq / n) < 0.006;
+    // 구절 나누기: 0.25초 넘게 쉬었다가 다시 말이 시작되면 새 구절로 본다
+    if (quiet) this._inQuiet += secs;
+    else { if (this._inQuiet >= 0.25) this._phrase++; this._inQuiet = 0; }
+    this._q.push({ buf, secs, quiet, phrase: this._phrase });
+    this._qSecs += secs;
+    this._pump();
+  }
 
+  // 지금 틀어야 할 만큼만(0.6초 앞까지) 소리 장치에 건다. 밀렸을 때는 낱말 사이가 아니라
+  // ① 0.3초 넘게 이어지는 긴 쉼만 줄이고 ② 그래도 10초 넘게 밀리면 아직 시작 안 한 '지난 구절'을 통째로 버린다.
+  _pump() {
+    const ctx = this.mic.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 줄이 비었으면 지금부터
+    this.behind = Math.max(0, this._nextAt - now) + this._qSecs;
+    if (this.behind > 10 && this._q.length) {
+      const newest = this._q[this._q.length - 1].phrase;
+      const keep = [];
+      // 지금 나오고 있는 구절은 끝까지 들려준다(말 중간에 끊지 않는다)
+      for (const it of this._q) { if (it.phrase < newest && it.phrase !== this._playingPhrase) { this._qSecs -= it.secs; this.dropSec += it.secs; this._dropped.push(it.phrase); } else keep.push(it); }
+      if (keep.length < this._q.length) { this._q = keep; this.flushes++; }
+    }
+    while (this._q.length && this._nextAt - now < 0.6) {
+      const it = this._q.shift();
+      this._qSecs -= it.secs;
+      if (it.quiet) {
+        this._runQuiet += it.secs;
+        if (this.behind > 1.5 && this._runQuiet > 0.3) { this.skipSec += it.secs; continue; } // 긴 쉼만 0.3초로 줄인다
+      } else this._runQuiet = 0;
+      const node = ctx.createBufferSource();
+      node.buffer = it.buf;
+      node.connect(this.gain);
+      this._nodes.add(node);
+      node.onended = () => { this._nodes.delete(node); this.ended += it.secs; this._pump(); }; // 타이머가 늦어져도 소리가 끝날 때마다 다음을 건다
+      node._at = this._nextAt;
+      node.start(this._nextAt);
+      this._nextAt += it.secs;
+      this._playingPhrase = it.phrase;
+      this._played.push(it.phrase); if (this._played.length > 4000) this._played.splice(0, 2000); // (시험·점검용)
+    }
+    this._lastAudioAt = performance.now() + Math.max(0, (this._nextAt - now + this._qSecs) * 1000 - 200);
   }
 
   // 글자(원어·한국어)는 조금씩 온다 — 한 차례 말이 끝나면 새로 쓰고, 너무 길어지면 앞을 덜어 낸다
