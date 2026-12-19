@@ -47,6 +47,9 @@ export class LiveDub {
     this._lastAudioAt = 0;
     this.onHint = null;    // ('loop') 같은 말이 되풀이돼 끊었다
     this.loops = 0;        // 되풀이를 끊은 횟수
+    this.ended = 0;        // 끝까지 튼 음성 길이(초)
+    this.stalls = 0;       // 틀려는데 소리 장치가 멈춰 있던 횟수
+    this.koChars = 0;      // 받은 한국어 통역 글자 수
     this._gateUntil = 0;   // 이때까지 마이크를 막는다
     this._nodes = new Set();
     this._stream = '';     // 최근 한국어 통역 글(되풀이를 알아채는 데 쓴다)
@@ -190,7 +193,9 @@ export class LiveDub {
     node.buffer = buf;
     node.connect(this.gain);
     this._nodes.add(node);
-    node.onended = () => this._nodes.delete(node);
+    const secs = buf.duration;
+    node.onended = () => { this._nodes.delete(node); this.ended += secs; };
+    if (ctx.state !== 'running') { this.stalls++; ctx.resume().catch(() => {}); } // 소리 장치가 멈춰 있으면 깨운다
     const now = ctx.currentTime;
     if (this._nextAt < now + 0.03) this._nextAt = now + 0.06; // 밀렸으면 지금부터
     node.start(this._nextAt);
@@ -207,6 +212,7 @@ export class LiveDub {
     // 화면에는 마지막 두 문장만 보여 준다
     const parts = this[which].split(/(?<=[.?!。？！…])\s+/).filter(Boolean);
     if (which === 'ko') {
+      this.koChars += piece.split(' ').join('').length;
       // 최근에 끝난 문장 여섯 개 가운데 같은 문장이 세 번 나오면 되풀이(고리)로 본다
       this._stream = (this._stream + piece).replace(/\s+/g, ' ').slice(-700);
       const done = this._stream.split(/(?<=[.?!。？！…])\s+/).slice(0, -1).slice(-6).map((s) => s.replace(/[^\p{L}\p{N}]+/gu, ''));
